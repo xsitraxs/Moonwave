@@ -91,6 +91,12 @@ export default function HotkeysModal() {
                 </li>
               ))}
             </ul>
+            <h3 className="mt-4 text-[13px] font-semibold text-text">{t.queue}</h3>
+            <p className="mt-2 text-xs leading-relaxed text-muted">{t.queueKeysHint}</p>
+            <h3 className="mt-4 text-[13px] font-semibold text-text">{t.tapHotkeysGroup}</h3>
+            <p className="mt-2 text-xs leading-relaxed text-text">{t.tapKeysHint}</p>
+            <p className="mt-2 text-xs leading-relaxed text-muted">{t.tapKeyboardScope} {t.tapUndoSeekHint}</p>
+            <p className="mt-2 text-xs leading-relaxed text-muted">{t.tapDraftLifetime}</p>
             <h3 className="mt-4 text-[13px] font-semibold text-text">{t.secHotkeys}</h3>
             <ul className="mt-1 divide-y divide-[var(--s-line)]">
               {[[`${t.play} / ${t.pause}`, globalKeys.playPause], [t.previous, globalKeys.previous], [t.next, globalKeys.next], [t.hkShowWindow, globalKeys.showWindow]].map(([label, shortcut]) => (

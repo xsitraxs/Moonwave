@@ -17,7 +17,7 @@ import { backupNow, backupStatus, initBackup, restoreBackup } from "./backup";
 import { flushLocalLikes, savedPlaylists, setPlaylistSaved, visiblePlaylists, withLocalLikes } from "./local-likes";
 import { addDroppedFiles, addLocalFiles, flushLocalTracks, isLocalTrack, localLibrary, removeLocalTrack, showLocalTrack, serveLocalTracks, withLocalTracks } from "./local-tracks";
 import { addLocal, copiesOf, copyLocal, createLocal, deleteLocal, exportLocal, importLocal, flushLocalPlaylists, isLocal, localIds, localPlaylist, localPlaylists, localTracks, MAX_TRACKS, renameLocal, setLocalTracks } from "./local-playlists";
-import { communityLyrics, flushLyrics, forgetLyrics, lyricsFor, ownText, pickLyrics, searchLyrics, setCommunityLyrics, setOwnLyrics } from "./lyrics";
+import { communityLyrics, flushLyrics, forgetLyrics, lyricsFor, ownText, pickLyrics, undoLyricsPick, searchLyrics, setCommunityLyrics, setOwnLyrics } from "./lyrics";
 import { deleteModel, downloadModel, flushLyricsSync, onSyncStatus, syncedBefore, syncStatus, syncWords } from "./lyrics-sync";
 import { auth, authStatus, chromeUserAgent, provider, ScError, scSession, finishBrowserSignIn, friendFromArgs, matchesBrowserState, registerLinks, signInLinkFromArgs, startBrowserSignIn, stopBrowserSignIn, toErrorInfo, waitingForBrowser } from "./soundcloud";
 import { relaunchOptions } from "./soundcloud/browser-signin-url";
@@ -435,6 +435,7 @@ function registerIpc() {
   });
   handle("lyrics:search", (_e, text) => searchLyrics(str(text, "text")));
   handle("lyrics:pick", (_e, t, l) => pickLyrics(id(t), id(l)));
+  handle("lyrics:undoPick", (_e, t, l) => undoLyricsPick(id(t), id(l)));
   handle("lyrics:setOwn", (_e, q, text) => {
     const o = (q ?? {}) as Record<string, unknown>;
     // a whole song is longer than the usual argument

@@ -72,3 +72,13 @@ test("nothing is taken over without a current track or without picks", () => {
   assert.notEqual(handOverTail(queue, -1, []), queue, "a copy, never the same array");
   assert.deepEqual(queue, ["a", "b"], "the queue passed in is untouched");
 });
+
+test("clear Undo restores the tail, preserves new additions and never overwrites another playing track", async () => {
+  const { restoreQueueTail } = await import("./queue.ts");
+  const old = [{ id: 2 }, { id: 3 }];
+  assert.deepEqual(restoreQueueTail([{ id: 1 }], 0, 1, old), [{ id: 1 }, ...old]);
+  assert.deepEqual(restoreQueueTail([{ id: 1 }, { id: 4 }], 0, 1, old), [{ id: 1 }, ...old, { id: 4 }]);
+  assert.equal(restoreQueueTail([{ id: 9 }], 0, 1, old), null);
+  assert.equal(restoreQueueTail([], -1, undefined, old), null);
+  assert.deepEqual(old, [{ id: 2 }, { id: 3 }], "snapshot is immutable");
+});

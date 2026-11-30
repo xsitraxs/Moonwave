@@ -38,3 +38,9 @@ export function handOverTail<T>(queue: readonly T[], index: number, picks: reado
 export function needsTopUp(queueLength: number, index: number, ahead: number): boolean {
   return queueLength - index <= ahead;
 }
+
+/** Restore a cleared tail only on the same playing track; retain anything queued since clearing. */
+export function restoreQueueTail<T extends { id: number }>(queue: readonly T[], index: number, currentId: number | undefined, upcoming: readonly T[]): T[] | null {
+  if (currentId === undefined || queue[index]?.id !== currentId) return null;
+  return [...queue.slice(0, index + 1), ...upcoming, ...queue.slice(index + 1)];
+}

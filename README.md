@@ -32,7 +32,7 @@
 ## Что умеет Moonwave
 
 - **Собирайте музыку в одном месте.** Открывайте лайки, плейлисты и профили SoundCloud, добавляйте файлы с компьютера или переносите плейлисты из Spotify, Яндекс Музыки, YouTube Music и VK Музыки: Moonwave подберёт совпадения на SoundCloud.
-- **Подпевайте.** Синхронизированные строки подсвечиваются во время песни; по нажатию на строку можно перемотать трек. Есть полноэкранный режим с обложкой и визуализацией.
+- **Подпевайте.** Синхронизированные строки подсвечиваются во время песни; по нажатию на строку можно перемотать трек. Есть полноэкранный режим с обложкой и визуализацией. Перед заменой текста можно посмотреть превью, сравнить длительность и подтвердить выбор; замену можно отменить. Клавиши разметки TapSync описаны в справке, её черновик хранится только до закрытия приложения.
 - **Настройте звук и очередь.** Кроссфейд, 10-полосный эквалайзер, таймер сна и автоподбор похожих треков, когда очередь закончится.
 - **Настройте внешний вид.** Выберите свой акцент и фон: обложку, картинку, GIF или видео. Можно показывать текущий трек в Discord.
 
@@ -53,6 +53,8 @@
 ## English
 
 Moonwave is an unofficial SoundCloud desktop player with synced lyrics, custom backgrounds, local playlists and audio files, a 10-band EQ, and crossfade. You can search and listen without signing in. Sign in for your SoundCloud likes and playlists.
+
+Lyrics search offers a preview and duration comparison before you confirm a replacement, with Undo afterwards. Keyboard help includes queue actions and TapSync timing controls. Unsaved TapSync drafts last only until the app closes.
 
 Open **Assets** in the [latest release](https://github.com/xsitraxs/Moonwave/releases/latest):
 

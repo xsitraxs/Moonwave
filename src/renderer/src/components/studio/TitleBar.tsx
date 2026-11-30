@@ -242,7 +242,7 @@ export default function StudioTitleBar() {
       <SearchBox />
       <div className="ml-auto flex h-full items-center gap-1.5">
         <Status />
-        <button type="button" className="s-ib" onClick={() => setHotkeysOpen(true)} aria-label={t.hotkeysTitle} title={`${t.hotkeysTitle} (?)`}>
+        <button type="button" className="s-btn !px-2.5" onClick={() => setHotkeysOpen(true)} aria-label={t.hotkeysTitle} title={`${t.hotkeysTitle} (?)`}>
           <span aria-hidden="true" className="text-[13px] font-semibold">
             ?
           </span>

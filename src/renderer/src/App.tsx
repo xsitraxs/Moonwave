@@ -150,11 +150,11 @@ export default function App() {
         <StudioSidebar />
         <main className="relative min-h-0 overflow-hidden">
           {!posing && <Page />}
-          {!posing && <Toast />}
         </main>
         <StudioQueue />
         <StudioPlayerBar />
         <LazyOverlay active={full}><NowPlaying /></LazyOverlay>
+        {!posing && <Toast />}
       </div>
       <LazyOverlay active={appearanceOpen}><AppearancePopover /></LazyOverlay>
       <LazyOverlay active={commandPaletteOpen}><CommandPalette /></LazyOverlay>

@@ -9,9 +9,9 @@ export default function Tabs<T extends string>({ options, value, onChange, label
   const studio = useSettings((s) => s.prefs.look.design === "studio");
   if (studio)
     return (
-      <div role="tablist" aria-label={label} className={`s-seg w-fit ${className}`}>
+      <div role="tablist" aria-label={label} className={`s-seg w-fit max-w-full flex-wrap ${className}`}>
         {options.map(([key, text]) => (
-          <button key={key} type="button" role="tab" aria-selected={value === key} className={value === key ? "on" : ""} onClick={() => onChange(key)}>
+          <button key={key} type="button" role="tab" aria-selected={value === key} className={`shrink-0 whitespace-nowrap ${value === key ? "on" : ""}`} onClick={() => onChange(key)}>
             {text}
           </button>
         ))}

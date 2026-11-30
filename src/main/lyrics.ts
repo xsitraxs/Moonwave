@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { app, net } from "electron";
 import { REPO_URL } from "@shared/ipc";
+import { ChoiceUndo, lyricsPreview } from "@shared/lyricsChoice";
 import type { Lyrics, LyricsHit } from "@shared/types";
 import { parseTtml } from "./ttml";
 import { normalize, primaryArtist } from "./soundcloud/match";
@@ -148,7 +149,7 @@ const toLyrics = (r: Raw): Lyrics => ({
   source: "lrclib",
 });
 
-const toHit = (r: Raw): LyricsHit => ({ id: r.id, artist: r.artistName, title: r.trackName, album: r.albumName ?? "", durationMs: Math.round(r.duration * 1000), synced: !!r.syncedLyrics });
+const toHit = (r: Raw): LyricsHit => ({ id: r.id, artist: r.artistName, title: r.trackName, album: r.albumName ?? "", durationMs: Math.round(r.duration * 1000), synced: !!r.syncedLyrics, preview: lyricsPreview(r.plainLyrics, r.syncedLyrics) });
 
 /** The title without SoundCloud's noise: bracketed "official video", "prod.", featurings ("feat. x", "w/ lil tracy"). */
 export function cleanTitle(title: string) {
@@ -367,12 +368,15 @@ export const forgetLyrics = (trackId: number) => found.delete(trackId);
 
 /** The user's own words for a track (`text` null: back to what's found). The words now shown, or null to look again. */
 export function setOwnLyrics(q: { trackId: number; artist: string; title: string }, text: string | null): Lyrics | null {
+  choiceUndo.clear(q.trackId);
   const byTrack = { ...ownFile().get().byTrack };
   if (text?.trim()) byTrack[String(q.trackId)] = { text: text.trim(), at: Date.now() };
   else delete byTrack[String(q.trackId)];
   ownFile().patch({ byTrack });
-  found.delete(q.trackId);
-  return text?.trim() ? ownLyrics(q, text.trim()) : null;
+  const result = text?.trim() ? ownLyrics(q, text.trim()) : null;
+  if (result) found.set(q.trackId, result);
+  else found.delete(q.trackId);
+  return result;
 }
 
 /**
@@ -382,7 +386,11 @@ export function setOwnLyrics(q: { trackId: number; artist: string; title: string
  */
 export async function lyricsFor(q: LyricsQuery): Promise<Lyrics | null> {
   const mine = ownFile().get().byTrack[String(q.trackId)];
-  if (mine) return ownLyrics(q, mine.text);
+  if (mine) {
+    const result = ownLyrics(q, mine.text);
+    found.set(q.trackId, result);
+    return result;
+  }
   if (found.has(q.trackId)) return found.get(q.trackId)!;
   // once the words are chosen, the lookups still running are dropped
   const stop = new AbortController();
@@ -475,10 +483,31 @@ export async function searchLyrics(text: string): Promise<LyricsHit[]> {
   return list.filter((r) => r.plainLyrics || r.syncedLyrics || r.instrumental).slice(0, 30).map(toHit);
 }
 
+const choiceUndo = new ChoiceUndo<{ lyrics: Lyrics | null; pick: number | undefined; own: { text: string; at: number } | undefined }>();
+
+/** Restore both the displayed words and the persisted preference (including one's own words). */
+export function undoLyricsPick(trackId: number, lyricsId: number): Lyrics | null {
+  const previous = choiceUndo.take(trackId, lyricsId);
+  if (!previous) throw new Error("Lyrics choice can no longer be undone");
+  const byTrack = { ...pickFile().get().byTrack };
+  const mine = { ...ownFile().get().byTrack };
+  if (previous.pick === undefined) delete byTrack[String(trackId)];
+  else byTrack[String(trackId)] = previous.pick;
+  if (previous.own === undefined) delete mine[String(trackId)];
+  else mine[String(trackId)] = previous.own;
+  pickFile().patch({ byTrack });
+  ownFile().patch({ byTrack: mine });
+  found.set(trackId, previous.lyrics);
+  return previous.lyrics;
+}
+
 /** The user picked this record for the track: shown now and remembered. */
 export async function pickLyrics(trackId: number, lyricsId: number): Promise<Lyrics | null> {
   const raw = await get<Raw>(`/get/${lyricsId}`, {});
   const result = raw ? toLyrics(raw) : null;
+  if (!result) throw new Error("Lyrics record is unavailable");
+  const own = ownFile().get().byTrack[String(trackId)];
+  choiceUndo.save(trackId, lyricsId, { lyrics: found.get(trackId) ?? null, pick: pickFile().get().byTrack[String(trackId)], own });
   found.set(trackId, result);
   pickFile().patch({ byTrack: { ...pickFile().get().byTrack, [String(trackId)]: lyricsId } });
   // a pick replaces one's own words

@@ -246,6 +246,7 @@ export default function Waveform({ track, height = 44, big = false, white = fals
   const onPointerDown = (e: PointerEvent) => {
     e.currentTarget.setPointerCapture(e.pointerId);
     drag.current = timeAt(e.clientX);
+    setHover(drag.current);
     kick.current();
   };
   const onPointerMove = (e: PointerEvent) => {
@@ -288,6 +289,8 @@ export default function Waveform({ track, height = 44, big = false, white = fals
       role="slider"
       tabIndex={0}
       aria-label={t.seek}
+      title={`${t.seek} · ← / → · ${t.hkSeek}`}
+      aria-description={t.hkSeek}
       aria-valuemin={0}
       aria-valuemax={Math.max(1, Math.round(durationS))}
       aria-valuenow={Math.round(position)}
@@ -299,7 +302,7 @@ export default function Waveform({ track, height = 44, big = false, white = fals
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
       onLostPointerCapture={onLostPointerCapture}
-      onPointerLeave={() => setHover(null)}
+      onPointerLeave={() => { if (drag.current === null) setHover(null); }}
       onKeyDown={onKey}
     >
       <canvas ref={canvasRef} className="block h-full w-full" />

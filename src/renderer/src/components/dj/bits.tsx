@@ -136,12 +136,14 @@ export function DjStartPlaylistButton({ id, title, trackCount, className = "", o
  * answers, so there is no pre-gate — the controller judges. A short `label` (spoken by `title`) fits tight rows.
  */
 export function DjStartGenreButton({ query, name, label, title, className = "", onDone }: { query: string; name: string; label?: string; title?: string; className?: string; onDone?: (active: boolean) => void }) {
-  return <DjSourceButton label={label ?? name} title={title} start={() => dj.startFromGenre(query, name)} onDone={onDone} className={className} />;
+  const t = useT();
+  return <DjSourceButton label={label ?? t.djStartSource(name)} title={title} start={() => dj.startFromGenre(query, name)} onDone={onDone} className={className} />;
 }
 
 /** Starts a session from a mood wave: the mood's query seeds it, the mood's name is what it speaks. */
 export function DjStartMoodButton({ query, name, className = "", onDone }: { query: string; name: string; className?: string; onDone?: (active: boolean) => void }) {
-  return <DjSourceButton label={name} start={() => dj.startFromMood(query, name)} onDone={onDone} className={className} />;
+  const t = useT();
+  return <DjSourceButton label={t.djStartSource(name)} start={() => dj.startFromMood(query, name)} onDone={onDone} className={className} />;
 }
 
 /** Session-only thumbs up / down for one suggestion; hidden while no session runs. */
