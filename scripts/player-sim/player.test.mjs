@@ -210,3 +210,204 @@ test("giving up after repeated audio-service crashes pauses the element (no infi
   }
 });
 
+
+test("the sound-reactive background observes the first track without taking over its output", async () => {
+  const contexts = [];
+  const track = { readyState: "live", stop: () => { track.readyState = "ended"; } };
+  const streamCopy = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const node = { connect: (next) => next, disconnect: () => undefined };
+  const gain = { ...node, gain: { value: 1 } };
+  const analyser = { fftSize: 0, smoothingTimeConstant: 0 };
+  const originalContext = globalThis.AudioContext;
+  globalThis.AudioContext = class {
+    state = "running";
+    constructor(options) {
+      contexts.push(this);
+      assert.deepEqual(options.sinkId, { type: "none" });
+    }
+    createMediaStreamSource(copy) {
+      assert.equal(copy, streamCopy);
+      return node;
+    }
+    createGain() { return gain; }
+    createAnalyser() { return analyser; }
+    async close() { this.state = "closed"; }
+  };
+  try {
+    engine.setGraphicsStatus({ gpuCompositing: "enabled" });
+    engine.setVolume(0.8, false);
+    engine.setReactive(true);
+    await engine.load(T(80), { autoplay: true });
+    const el = playing();
+    el.captureStream = () => streamCopy;
+    assert.equal(engine.analyser(), null, "the tap should not attach before playback has media data");
+    el.readyState = 4;
+    assert.equal(engine.analyser(), analyser);
+    assert.equal(contexts.length, 1);
+    assert.ok(el.volume > 0, "the original audio must not be muted by the background");
+    assert.equal(el.paused, false);
+    el.tick(2);
+    assert.equal(engine.analyser(), analyser);
+    assert.equal(contexts.length, 1);
+    assert.equal(engine.currentTime(), 2);
+    engine.setVolume(0.8, true);
+    engine.analyser();
+    assert.equal(gain.gain.value, 0, "the background observes the mute setting too");
+    engine.setVolume(0.8, false);
+    engine.setReactive(false);
+    assert.equal(track.readyState, "ended");
+    assert.equal(contexts[0].state, "closed");
+    assert.equal(engine.currentTime(), 2, "turning effects off must not reload the playing track");
+    assert.ok(el.volume > 0);
+
+    // Capture may be refused on a particular stream: direct playback must still continue without any retries.
+    let attempts = 0;
+    el.captureStream = () => { attempts++; throw new Error("capture unavailable"); };
+    engine.setReactive(true);
+    assert.equal(engine.analyser(), null);
+    assert.equal(engine.analyser(), null);
+    assert.equal(attempts, 1);
+    assert.ok(el.volume > 0);
+    assert.equal(el.paused, false);
+  } finally {
+    engine.setReactive(false);
+    engine.setGraphicsStatus(null);
+    const el = playing();
+    if (el) delete el.captureStream;
+    if (originalContext) globalThis.AudioContext = originalContext;
+    else delete globalThis.AudioContext;
+  }
+});
+
+test("the reactive analyser keeps the outgoing deck and mixes both copies through a crossfade", async () => {
+  const originalContext = globalThis.AudioContext;
+  let contexts = 0;
+  const analyser = {};
+  const gains = new Map();
+  const connected = new Set();
+  const attach = (el) => {
+    const track = { readyState: "live", stop: () => { track.readyState = "ended"; } };
+    const copy = { getAudioTracks: () => [track], getTracks: () => [track] };
+    el.captureStream = () => copy;
+    el.readyState = 4;
+    return { copy, track };
+  };
+  globalThis.AudioContext = class {
+    state = "running";
+    constructor() { contexts++; }
+    createAnalyser() { return analyser; }
+    createGain() { return { gain: { value: 1 }, connect: () => undefined, disconnect: () => undefined }; }
+    createMediaStreamSource(copy) {
+      return {
+        connect: (gain) => { gains.set(copy, gain.gain); connected.add(copy); return gain; },
+        disconnect: () => { connected.delete(copy); },
+      };
+    }
+    async close() { this.state = "closed"; }
+  };
+  let from, to;
+  try {
+    engine.setVolume(1, false);
+    engine.setCrossfade(5);
+    engine.setReactive(true);
+    player.playFrom([T(81), T(82)], 0, { kind: "static" });
+    await flush();
+    from = playing();
+    from.meta(200);
+    const outgoing = attach(from);
+    assert.equal(engine.analyser(), analyser);
+
+    from.tick(196);
+    await flush(5);
+    to = elements.find((el) => /\/82\//.test(el.src));
+    assert.ok(to);
+    assert.equal(usePlayer.getState().queue[usePlayer.getState().index].id, 82);
+    assert.equal(engine.analyser(), analyser, "the new track is active but not ready to sample yet");
+    assert.deepEqual([...connected], [outgoing.copy]);
+    assert.ok(gains.get(outgoing.copy).value > 0);
+
+    const incoming = attach(to);
+    await flush(65);
+    assert.equal(engine.analyser(), analyser);
+    assert.deepEqual([...connected], [outgoing.copy, incoming.copy]);
+    assert.equal(contexts, 1, "both captures should feed the same analyser");
+    assert.ok(to.volume > 0);
+    assert.equal(gains.get(outgoing.copy).value, from.volume);
+    assert.equal(gains.get(incoming.copy).value, to.volume);
+
+    engine.seek(2); // ends the fade early, leaving the incoming deck playing
+    assert.equal(outgoing.track.readyState, "ended");
+    assert.equal(incoming.track.readyState, "live");
+    assert.deepEqual([...connected], [incoming.copy]);
+    assert.equal(engine.analyser(), analyser);
+    assert.equal(gains.get(incoming.copy).value, 1);
+    assert.equal(contexts, 1);
+  } finally {
+    engine.setReactive(false);
+    engine.setVolume(0.8, false);
+    if (from) delete from.captureStream;
+    if (to) delete to.captureStream;
+    if (originalContext) globalThis.AudioContext = originalContext;
+    else delete globalThis.AudioContext;
+  }
+});
+
+test("the backdrop returns to rest when capture loses its audio track mid-playback", async () => {
+  const { initReactive, onLevels } = await import("../../src/renderer/src/lib/reactive.ts");
+  const { useSettings } = await import("./stubs/settings.mjs");
+  const { setActivity } = await import("./stubs/activity.mjs");
+  const originalContext = globalThis.AudioContext;
+  const originalInterval = globalThis.setInterval;
+  const originalPrefs = useSettings.getState().prefs;
+  const track = { readyState: "live", stop: () => { track.readyState = "ended"; } };
+  const copy = { getAudioTracks: () => [track], getTracks: () => [track] };
+  const node = { connect: (next) => next, disconnect: () => undefined };
+  globalThis.AudioContext = class {
+    state = "running";
+    sampleRate = 48000;
+    createAnalyser() { return { context: this, frequencyBinCount: 512, getByteFrequencyData: (data) => data.fill(255) }; }
+    createGain() { return { ...node, gain: { value: 1 } }; }
+    createMediaStreamSource() { return node; }
+    async close() { this.state = "closed"; }
+  };
+  let tick;
+  globalThis.setInterval = (fn, ms, ...args) => {
+    if (ms !== 50) return originalInterval(fn, ms, ...args);
+    tick = fn;
+    // Drive this interval manually to test the exact tick when signal disappears.
+    return originalInterval(() => {}, 60_000);
+  };
+  const levels = [];
+  const off = onLevels((l) => levels.push(l));
+  let el;
+  try {
+    setActivity("active");
+    useSettings.setState({ prefs: { ...originalPrefs, look: { design: "studio", bgReact: 40, bg: "liquid" } } });
+    initReactive();
+    player.playFrom([T(83)], 0, { kind: "static" });
+    await flush();
+    el = playing();
+    el.readyState = 4;
+    el.captureStream = () => copy;
+    tick();
+    assert.ok(levels.at(-1).bass > 0);
+
+    track.readyState = "ended";
+    assert.equal(usePlayer.getState().status, "playing");
+    tick();
+    assert.deepEqual(levels.at(-1), { bass: 0, treble: 0, beat: 0, energy: 0 });
+    const settled = levels.length;
+    tick();
+    assert.equal(levels.length, settled, "don't keep republishing the same resting state");
+    assert.equal(el.paused, false);
+  } finally {
+    off();
+    engine.stop();
+    useSettings.setState({ prefs: { ...originalPrefs, look: { design: "studio", bgReact: 0, bg: "none" } } });
+    setActivity("visible");
+    if (el) delete el.captureStream;
+    globalThis.setInterval = originalInterval;
+    if (originalContext) globalThis.AudioContext = originalContext;
+    else delete globalThis.AudioContext;
+  }
+});

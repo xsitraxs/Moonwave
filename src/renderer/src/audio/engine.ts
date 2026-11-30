@@ -2,11 +2,12 @@ import type HlsType from "hls.js";
 import type { ErrorData } from "hls.js";
 import { EQ_BANDS } from "@shared/ipc";
 import type { AudioHealth } from "@shared/audioHealth";
-import { MAX_REBUILDS, REBUILD_BUDGET_MS, ROUTE_SILENCE_MS, canRouteAudio, chainLostAction, contextEventAction, graphAction, isPolicyRefusal, recoveryStep, routeIsSilent, teardownIsCurrent, wantedGraph } from "@shared/audioHealth";
+import { MAX_REBUILDS, REBUILD_BUDGET_MS, ROUTE_SILENCE_MS, canRouteAudio, chainLostAction, contextEventAction, graphAction, isPolicyRefusal, recoveryStep, routeIsSilent, teardownIsCurrent } from "@shared/audioHealth";
 import type { GraphicsStatus } from "@shared/audioHealth";
 import type { ErrorCode, StreamInfo, Track } from "@shared/types";
 import { call, errorCode } from "@/lib/sky";
 import { crossfadeDue, fadeLength, fadeLevels, prefetchDue } from "./fades";
+import { ReactiveTap } from "./reactiveTap";
 
 /**
  * Playback. SoundCloud streams AAC over HLS (hls.js feeds it through Media Source Extensions); a progressive MP3
@@ -49,7 +50,7 @@ let muted = false;
 let crossfade = 0;
 let sinkId = "";
 
-// ---- the optional Web Audio chain (equalizer, the sound-reactive sky) ----------------------------------------------
+// ---- the optional Web Audio output chain (equalizer) ----------------------------------------------
 
 /**
  * The Web Audio chain is only ever an *addition* to the output, never the only path to the speakers.
@@ -60,7 +61,7 @@ let sinkId = "";
  *
  * - a deck is handed over only while the context is running, and only on a machine that can route at all (with hardware
  *   acceleration off Chromium does not route element media, and a routed element would simply be silent);
- * - the chain is never closed while a deck is inside it (graphAction): switching the equalizer or the sky off keeps it
+ * - the chain is never closed while a deck is inside it (graphAction): switching the equalizer off keeps it
  *   until a restart puts the decks on fresh elements, instead of silencing them;
  * - a context that dies is cleaned up through its own identity (teardownIsCurrent), so cleaning up the old one can
  *   never close the new one recovery just built.
@@ -83,8 +84,7 @@ let ctx: AudioContext | null = null;
 let bus: GainNode | null = null;
 let filters: BiquadFilterNode[] = [];
 let eq = { enabled: false, gains: EQ_BANDS.map(() => 0) as number[] };
-/** what asked for the chain: the equalizer, the sound-reactive sky, or both */
-let graphWanted = new Set<"eq" | "reactive">();
+const reactiveTap = new ReactiveTap();
 /** the setting that turns hardware acceleration off: an element cannot be routed through Web Audio there */
 let memorySaver = false;
 /** what Chromium says about the graphics stack: no hardware rendering also means no element routing (see canRoute) */
@@ -152,7 +152,7 @@ function rebuildChain() {
   bus = null;
   filters = [];
   analyserNode = null;
-  if (!graphWanted.size || !canRoute()) {
+  if (!eq.enabled || !canRoute()) {
     // nothing wants a chain, or this machine cannot route one: the decks keep playing on their own
     chainCarries = false;
     decks.forEach((d) => d.applyLevel());
@@ -336,6 +336,7 @@ class Deck {
    * is dropped. What it was playing is not carried over — the caller reloads the track on the new element.
    */
   replaceElement() {
+    reactiveTap.stop(this.audio);
     this.hls?.destroy();
     this.hls = null;
     this.gain = null;
@@ -360,6 +361,7 @@ class Deck {
     // an element handed over while its own volume was still 0 is a suspect: the analyser may be silent because of that,
     // so this route is never judged (a false "the graph is empty" would cost the person the graph for the whole run)
     this.routeUnjudged = this.audio.volume === 0;
+    reactiveTap.stop(this.audio);
     const src = ctx.createMediaElementSource(this.audio);
     const gain = ctx.createGain();
     src.connect(gain).connect(bus);
@@ -437,6 +439,7 @@ class Deck {
   }
 
   teardown() {
+    reactiveTap.stop(this.audio);
     if (this.onMetadata) this.audio.removeEventListener("loadedmetadata", this.onMetadata);
     this.onMetadata = null;
     this.hls?.destroy();
@@ -762,12 +765,10 @@ const STRANDED_RESTART_MS = 12_000;
 /** when a deck was first found stranded in a chain nothing wants (0 = not stranded) */
 let graphStrandedSince = 0;
 
-/** What currently asks the chain to hold the sound: the equalizer and/or the sound-reactive sky. */
+/** Only the equalizer can ask for a chain in the output path. */
 function syncGraph() {
-  const wanted = wantedGraph(eq.enabled, reactiveWanted);
-  graphWanted = wanted;
   const stranded = decks.some((d) => routedElements.has(d.audio));
-  const action = graphAction({ wanted: wanted.size, hasChain: !!ctx, stranded, canRoute: canRoute() });
+  const action = graphAction({ wanted: Number(eq.enabled), hasChain: !!ctx, stranded, canRoute: canRoute() });
   if (action === "keep" && stranded) {
     if (!graphStrandedSince) graphStrandedSince = performance.now();
   } else if (action !== "keep" || !stranded) {
@@ -821,18 +822,19 @@ function syncGraph() {
   teardownChain(ctx);
 }
 
-/** the sound-reactive sky asked for the chain (or stopped asking) */
+/** Observe playback only while the sound-reactive background is visible and listening. */
 let reactiveWanted = false;
 export function setReactive(on: boolean) {
   if (reactiveWanted === on) return;
   reactiveWanted = on;
-  syncGraph();
+  if (!on) reactiveTap.stop();
 }
 
 /** the memory saver setting: it decides whether an element can be routed at all */
 export function setMemorySaver(on: boolean) {
   if (memorySaver === on) return;
   memorySaver = on;
+  if (on) reactiveTap.stop();
   syncGraph();
 }
 
@@ -870,11 +872,19 @@ function ensureAnalyser(): AnalyserNode | null {
 }
 
 /**
- * The sound-reactive sky's ear, or null when there is no chain to listen to (the sky then keeps its resting look).
+ * Reuse the equalizer analyser if it is already in the output path. Otherwise listen to a mix of captured copies.
  */
 export function analyser(): AnalyserNode | null {
-  if (!chainCarries) return null;
-  return ensureAnalyser();
+  if (chainCarries && active.gain) {
+    reactiveTap.stop();
+    return ensureAnalyser();
+  }
+  if (!reactiveWanted || memorySaver) return null;
+  const playing = fade ? [fade.from, fade.to] : [active];
+  const outputLevel = muted ? 0 : volume * volume;
+  return reactiveTap.read(playing
+    .filter((deck) => !routedElements.has(deck.audio))
+    .map((deck) => ({ audio: deck.audio, level: outputLevel * deck.level })));
 }
 
 /**
@@ -930,7 +940,7 @@ function health(): AudioHealth {
   const deck = active;
   return {
     context: ctx ? ctx.state : "none",
-    graph: graphWanted.size === 2 ? "both" : graphWanted.has("eq") ? "eq" : graphWanted.has("reactive") ? "reactive" : "off",
+    graph: eq.enabled ? "eq" : "off",
     stream: deck.hls ? "hls" : deck.track ? "progressive" : "none",
     element: !deck.track ? "none" : deck.audio.paused ? "paused" : deck.audio.readyState < 3 ? "waiting" : "playing",
     volume,
@@ -1055,7 +1065,7 @@ function healDeadElements(): boolean {
   // teardownChain) was the only way this heal noticed, which left "the graph held the sound but carried nothing"
   // silent forever: every rebuild reloaded the same captured element into the same silent graph.
   // The healthy chain is the only one worth keeping the elements in; everything else gets a fresh tract.
-  const chainSound = !routeGivenUp && graphWanted.size > 0 && canRoute() && !!ctx && stateOf(ctx) === "running";
+  const chainSound = !routeGivenUp && eq.enabled && canRoute() && !!ctx && stateOf(ctx) === "running";
   if (!decks.some((d) => inLimbo.has(d.audio) || (routedElements.has(d.audio) && !chainSound))) return false;
   endFade();
   preparing = false;
@@ -1108,7 +1118,7 @@ function watchRoute() {
   if (routeGivenUp || !chainCarries || inRebuild || recovering) return;
   if (!decks.some((d) => d.routeFailed())) return;
   routeGivenUp = true;
-  // the chain keeps existing for the equalizer and the sky, but it no longer takes the sound: every deck gets fresh
+  // the output chain keeps existing for the equalizer, but it no longer takes the sound: every deck gets fresh
   // elements and plays straight to the speakers (a suspended/dead graph is what restartDecks repairs)
   fault("the graph held the sound but carried nothing — the decks go back to their own output");
   void restartDecks();

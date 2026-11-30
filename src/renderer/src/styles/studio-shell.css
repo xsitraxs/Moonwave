@@ -1053,20 +1053,17 @@ html[data-activity="blurred"] .s-eq i {
 }
 html[data-design="studio"] .np-line {
   font-size: clamp(22px, 2.4vw, 32px);
-  color: rgba(255, 255, 255, 0.82);
-  padding: 11px 0;
-}
-html[data-design="studio"] .np-line.far {
-  filter: none;
-  color: rgba(255, 255, 255, 0.72);
+  padding-block: 11px;
 }
 html[data-design="studio"] .np-gap {
   font-size: 12px;
   font-weight: 600;
   letter-spacing: 0.16em;
   text-transform: uppercase;
-  color: var(--s-dim);
   opacity: 1;
+}
+html[data-design="studio"] .np-line:not(.on) .np-gap {
+  color: var(--s-dim);
 }
 
 /* settings groups are glass like the panels: the same opacity and blur knobs */

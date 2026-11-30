@@ -8,7 +8,7 @@
 export interface AudioHealth {
   /** the page's AudioContext, "none" when the Web Audio chain was never built ("interrupted" is Windows hiding it) */
   context: AudioContextState | "none";
-  /** what asked for the Web Audio chain: the equalizer, the sound-reactive sky, both, or nothing */
+  /** what asked for the output chain (reactive/both are retained for older reports) */
   graph: "off" | "eq" | "reactive" | "both";
   /** the stream the current deck holds, and what that <audio> element itself reports */
   stream: "hls" | "progressive" | "none";
@@ -304,7 +304,7 @@ export function audioReportLines(input: {
     const path = health.routed ? "sound through the graph" : "sound straight from the deck";
     lines.push(`audio: Web Audio chain ${chain}, ${path}${health.muted ? ", muted" : `, volume ${Math.round(health.volume * 100)}%`}${health.level === null ? "" : `, analyser peak ${health.level}/255`}; rebuilds ${health.rebuilds}`);
     if (input.webAudioInUse && health.context !== "none") {
-      lines.push("audio: the sound is routed through Web Audio for the equalizer or the sound-reactive sky, so a dead context silences it while <audio> still reports playing");
+      lines.push("audio: the Web Audio output chain can silence routed decks if its context fails while <audio> still reports playing");
     }
   }
   if (!crashes.audio && !crashes.capture) {
@@ -332,12 +332,4 @@ export function contextEventAction(s: { isCurrent: boolean; state: string }): Co
   if (s.state === "closed") return "closed";
   if (s.state === "running") return "carry";
   return "asleep";
-}
-
-/** What currently asks for a Web Audio chain: the equalizer and the sound-reactive sky, in either order. */
-export function wantedGraph(eqEnabled: boolean, reactiveWanted: boolean): Set<"eq" | "reactive"> {
-  const wanted = new Set<"eq" | "reactive">();
-  if (eqEnabled) wanted.add("eq");
-  if (reactiveWanted) wanted.add("reactive");
-  return wanted;
 }

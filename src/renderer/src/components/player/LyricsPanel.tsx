@@ -159,7 +159,7 @@ function SyncedLines({ lines }: { lines: NonNullable<Lyrics["synced"]> }) {
   const userScroll = useRef(0);
   // the first scroll after new lyrics land is a jump, not a glide from wherever the last track was left
   const snapFor = useRef<NonNullable<Lyrics["synced"]> | null>(null);
-  const [at, setAt] = useState(() => lineIndexAt(lines, currentTime() + 0.25));
+  const [at, setAt] = useState(() => lineIndexAt(lines, currentTime()));
   const atRef = useRef(at);
   const awayRef = useRef(false);
   // lines coming quicker than every 1.5 s (fast rap): smooth scrolling would queue up behind the voice
@@ -184,7 +184,7 @@ function SyncedLines({ lines }: { lines: NonNullable<Lyrics["synced"]> }) {
   // subscription at once.
   useEffect(() => {
     const apply = () => {
-      const cur = lineIndexAt(lines, currentTime() + 0.25);
+      const cur = lineIndexAt(lines, currentTime());
       markAt(cur);
       if (cur >= 0 && Date.now() - userScroll.current >= 4000) markAway(false);
     };
@@ -246,7 +246,7 @@ function SyncedLines({ lines }: { lines: NonNullable<Lyrics["synced"]> }) {
                 markAway(false);
                 player.seek(l.t);
               }}
-              className={`w-full cursor-pointer rounded-md px-2 py-1 text-left text-[1.05rem] leading-snug transition-colors motion-color hover:bg-[var(--row-hover)] ${i === at ? "font-semibold text-glow" : i < at ? "text-muted/70" : "text-text/85"}`}
+              className={`lyrics-panel-line w-full cursor-pointer rounded-md px-3 py-1 text-left text-[1.05rem] leading-snug transition-colors motion-color hover:bg-[var(--row-hover)] ${i < at ? "text-muted/80" : "text-text/85"}`}
             >
               {l.text || "♪"}
             </button>

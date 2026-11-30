@@ -55,7 +55,8 @@ function write(el: HTMLElement, l: Levels) {
 
 function publish(l: Levels) {
   // skip invisible changes: each write restyles the listener's subtree
-  if (Math.abs(l.bass - current.bass) < 0.03 && Math.abs(l.treble - current.treble) < 0.03 && Math.abs(l.beat - current.beat) < 0.03 && Math.abs(l.energy - current.energy) < 0.03) return;
+  if (l === current) return;
+  if (l !== REST && Math.abs(l.bass - current.bass) < 0.03 && Math.abs(l.treble - current.treble) < 0.03 && Math.abs(l.beat - current.beat) < 0.03 && Math.abs(l.energy - current.energy) < 0.03) return;
   current = l;
   for (const el of listeners) write(el, l);
   for (const fn of subscribers) fn(l);
@@ -91,14 +92,22 @@ function level(buf: Uint8Array, [a, b]: [number, number]) {
   return sum / ((b - a + 1) * 255);
 }
 
+function resetLevels() {
+  bass = treble = beat = energy = 0;
+  prevLow = null;
+  publish(REST);
+}
+
 /** 20 times a second on a timer: a requestAnimationFrame loop woke the page on every screen frame */
 function tick() {
   const now = performance.now();
   const dt = Math.min(0.1, (now - lastTick) / 1000);
   lastTick = now;
   const node = analyser();
-  // the chain is gone or asleep (the decks carry the sound themselves): nothing to read this tick
-  if (!node) return;
+  if (!node) {
+    resetLevels();
+    return;
+  }
   data ??= new Uint8Array(node.frequencyBinCount);
   node.getByteFrequencyData(data);
   const low = bins(node, 35, 130);
@@ -146,8 +155,7 @@ function update() {
   const on = look.design === "studio" ? look.bgReact > 0 && look.bg !== "none" : reactiveSky;
   const s = usePlayer.getState().status;
   const run = on && s === "playing" && getActivity() === "active";
-  // the sky is what asks for the Web Audio chain; it asks only while it will actually listen, so a paused or hidden
-  // window leaves the decks playing straight to the speakers (and the chain's thread asleep)
+  // Only observe the audio while the background is visible and playback is active.
   setReactive(run);
   if (run && !frame) {
     lastTick = performance.now();
@@ -155,9 +163,7 @@ function update() {
   } else if (!run && frame) {
     window.clearInterval(frame);
     frame = 0;
-    bass = treble = beat = energy = 0;
-    prevLow = null;
-    publish(REST);
+    resetLevels();
   }
 }
 
