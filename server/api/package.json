@@ -1,0 +1,13 @@
+{
+  "name": "moonwave-api",
+  "private": true,
+  "type": "module",
+  "description": "Moonwave's server: track messenger, theme workshop, anonymous user count. No dependencies: Node 24 runs the TypeScript itself.",
+  "engines": { "node": ">=24" },
+  "scripts": {
+    "start": "node src/main.ts",
+    "test": "node test/smoke.ts",
+    "test:smoke": "node test/smoke.ts",
+    "test:rooms": "node test/rooms-live.ts"
+  }
+}

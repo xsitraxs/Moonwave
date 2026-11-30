@@ -1,0 +1,418 @@
+# What every pull request to main runs — and pushes to main as well. If any of this fails, the PR is not ready.
+# Packaging runs too (on the same three platforms the release builds on), so a PR cannot pass while the installers
+# or their update metadata are broken. Nothing here downloads or publishes a release; the release is made by pushing
+# a vX.Y.Z tag (see .github/workflows/release.yml).
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # onnxruntime-node's postinstall downloads the CUDA execution provider from the NuGet feed; the app only uses the
+  # CPU Whisper runtime, whose binaries ship inside the npm package, so the download is unnecessary. Skipping it
+  # keeps the install reproducible and is not a TLS/proxy bypass of any kind.
+  ONNXRUNTIME_NODE_INSTALL: skip
+  # node_modules/electron's postinstall pulls a ~100 MB Electron binary per job that nothing in CI uses (no step runs
+  # the app). electron-builder downloads the Electron artifact it packages into the installers by itself, so this only
+  # removes a redundant, failure-prone download. TLS verification is untouched.
+  ELECTRON_SKIP_BINARY_DOWNLOAD: "1"
+
+jobs:
+  check:
+    name: Tests · typecheck · lint · build · scans
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          cache: npm
+
+      # a transient registry/GitHub blip must not kill the job silently — the tail of the log is attached as a
+      # scrubbed annotation (readable via the check-runs API); the install is retried once first
+      # cache the Electron dist and the electron-builder tool archives (NSIS, AppImage tools, …) between runs —
+      # GitHub's release downloads throttle/504 under simultaneous CI load (linux won the race once and passed; every
+      # other job hit 504). Both caches are content-addressed and checksum-verified by electron-builder itself.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: builder-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set +e
+          ( npm ci --ignore-scripts || npm ci --ignore-scripts ) 2>&1 | tee npmci.log
+          ec=$?
+          set -eo pipefail
+          if [ "$ec" -ne 0 ]; then
+            tail -c 2500 npmci.log \
+              | sed -E -e 's#(//)[^/@" '"'"']+:[^/@" '"'"']+@#\1***:***@#g' -e 's/[[:cntrl:]]/ /g' \
+              | base64 | tr -d '\n' > tail.b64
+            echo "::error title=npm-ci-log-tail-b64::$(cat tail.b64)"
+            exit "$ec"
+          fi
+
+      - name: Tests (unit, incl. the link and update-repository guards)
+        run: npm test
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Typecheck (server)
+        run: npm run typecheck:server
+
+      - name: Tests (server)
+        run: npm run test:server
+
+      # test/smoke.ts and test/rooms-live.ts are end-to-end, not *.test.ts, so `npm run test:server` never runs them.
+      # The smoke test talks to a real server on a throwaway DATA_DIR (started here, stopped in the next step whatever
+      # happens); rooms-live starts and stops its own on a free port.
+      - name: End-to-end API (smoke) against a real server
+        shell: bash
+        env:
+          # a throwaway moderator token, long enough for isAdmin(): this also covers the admin-only routes
+          ADMIN_TOKEN: dev-admin-token-0123456789
+        run: |
+          set -euo pipefail
+          DATA_DIR="$(mktemp -d)"
+          echo "$DATA_DIR" > server-smoke.data
+          DATA_DIR="$DATA_DIR" PORT=8080 node server/api/src/main.ts > server-smoke.log 2>&1 &
+          echo $! > server-smoke.pid
+          for _ in $(seq 1 100); do
+            if grep -q "api on" server-smoke.log; then break; fi
+            sleep 0.2
+          done
+          if ! grep -q "api on" server-smoke.log; then
+            echo "the server did not start:"
+            cat server-smoke.log
+            exit 1
+          fi
+          node server/api/test/smoke.ts http://127.0.0.1:8080
+
+      - name: Stop the smoke server
+        if: always()
+        shell: bash
+        run: |
+          if [ -f server-smoke.pid ]; then
+            kill "$(cat server-smoke.pid)" 2>/dev/null || true
+            rm -f server-smoke.pid
+          fi
+          if [ -f server-smoke.data ]; then
+            rm -rf "$(cat server-smoke.data)" server-smoke.data
+          fi
+
+      - name: End-to-end API (listening rooms)
+        working-directory: server/api
+        run: node test/rooms-live.ts
+
+      - name: Lint
+        run: npm run lint
+
+      # 17 high-severity advisories live only in the dev toolchain (vite, typescript-eslint, electron-builder…);
+      # production (--omit=dev) must stay at 0, and CI must see the full picture too
+      - name: Audit production dependencies
+        run: npm audit --omit=dev --audit-level=high
+
+      - name: Full audit (information only)
+        run: npm audit || true
+
+      - name: Production build
+        run: npm run build
+
+      - name: No secrets in the built files (and none tracked in git)
+        run: node scripts/scan-dist.mjs
+
+  package:
+    name: Package · ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            name: windows
+          - os: macos-15
+            name: macos
+          - os: ubuntu-24.04
+            name: linux
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          cache: npm
+
+      # a transient registry/GitHub blip must not kill the job silently — the tail of the log is attached as a
+      # scrubbed annotation (readable via the check-runs API); the install is retried once first
+      # cache the Electron dist and the electron-builder tool archives (NSIS, AppImage tools, …) between runs —
+      # GitHub's release downloads throttle/504 under simultaneous CI load (linux won the race once and passed; every
+      # other job hit 504). Both caches are content-addressed and checksum-verified by electron-builder itself.
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cache/electron
+            ~/.cache/electron-builder
+            ~/Library/Caches/electron
+            ~/Library/Caches/electron-builder
+            ~/AppData/Local/electron/Cache
+            ~/AppData/Local/electron-builder/Cache
+          key: builder-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
+      - name: Install dependencies
+        shell: bash
+        run: |
+          set +e
+          ( npm ci --ignore-scripts || npm ci --ignore-scripts ) 2>&1 | tee npmci.log
+          ec=$?
+          set -eo pipefail
+          if [ "$ec" -ne 0 ]; then
+            tail -c 2500 npmci.log \
+              | sed -E -e 's#(//)[^/@" '"'"']+:[^/@" '"'"']+@#\1***:***@#g' -e 's/[[:cntrl:]]/ /g' \
+              | base64 | tr -d '\n' > tail.b64
+            echo "::error title=npm-ci-log-tail-b64::$(cat tail.b64)"
+            exit "$ec"
+          fi
+
+      # the asset CDN behind github.com's release downloads returns 504s today — pre-fetch the big immutable files
+      # with curl (resume + checksums) so the packaging step finds them already cached, then serve them on loopback
+      - name: Pre-fetch the build tools
+        shell: bash
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: bash scripts/prefetch-tools.sh
+
+      # If the pre-fetch verified every dist file for this platform, serve them on loopback and point electron-builder at the
+      # mirror via ELECTRON_MIRROR. @electron/get always re-fetches SHASUMS256.txt — even on a full cache hit — so merely
+      # populating its cache cannot survive a CDN outage; loopback can. Official files, verified against the official
+      # SHASUMS256.txt by the pre-fetch and re-validated by sumchecker on every download; 127.0.0.1 only, no TLS involved.
+      - name: Serve the verified Electron dist on loopback (if ready)
+        shell: bash
+        run: |
+          M_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-electron-mirror"
+          if [ -f "$M_ROOT/READY" ]; then
+            ELECTRON_VERSION="$(node -p "require('./node_modules/electron/package.json').version")"
+            nohup node scripts/serve-static.mjs --root "$M_ROOT" --port 8137 > "$M_ROOT/server.log" 2>&1 &
+            echo $! > "$M_ROOT/server.pid"
+            ok=0
+            i=0
+            while [ "$i" -lt 50 ]; do
+              if curl -fsS -o /dev/null "http://127.0.0.1:8137/v${ELECTRON_VERSION}/SHASUMS256.txt"; then ok=1; break; fi
+              sleep 0.2
+              i=$((i+1))
+            done
+            if [ "$ok" = 1 ]; then
+              echo "ELECTRON_MIRROR=http://127.0.0.1:8137/" >> "$GITHUB_ENV"
+              echo "loopback mirror is up — electron-builder will not touch the release CDN"
+            else
+              echo "loopback mirror did not come up — leaving ELECTRON_MIRROR unset; electron-builder uses the network"
+              kill "$(cat "$M_ROOT/server.pid")" 2>/dev/null || true
+            fi
+          else
+            echo "no complete mirror — electron-builder will use its seeded cache or the network"
+          fi
+
+      # lint + typecheck + electron-vite build + electron-builder + verify-dist (fails if the update metadata is missing).
+      # GitHub's release downloads (the Electron dist, the NSIS toolchain, the AppImage tools) flap 504 today — every
+      # failed download poisoned this job until the cache existed. Downloads resume from the per-job cache on retry, so
+      # three attempts ride out a gateway flap without hiding a real failure: the last attempt's exit code decides, and
+      # the tail of the log (stack frames stripped, credentials scrubbed) goes into the check-run as an annotation.
+      # macOS packages two architectures as dmg + zip and then deep-verifies both .app bundles. That takes ~25 min
+      # on the shared arm64 runners (the step's old 25-minute limit killed a good build 1 minute from the end), so give
+      # it room under the job's 45-minute cap. mac.compression=normal in package.json keeps the actual work shorter.
+      - name: Package and verify the update metadata
+        shell: bash
+        timeout-minutes: 40
+        run: |
+          set -eo pipefail
+          ec=0
+          for attempt in 1 2 3; do
+            set +e
+            node scripts/dist.mjs 2>&1 | tee package.log
+            ec=$?
+            set -e
+            if [ "$ec" -eq 0 ]; then break; fi
+            echo "packaging attempt $attempt failed (exit $ec) — retrying in 25 s"
+            sleep 25
+          done
+          if [ "$ec" -ne 0 ]; then
+            grep -vE '^\s+at ' package.log | tail -c 2500 \
+              | sed -E -e 's#(//)[^/@" '"'"']+:[^/@" '"'"']+@#\1***:***@#g' -e 's/[[:cntrl:]]/ /g' \
+              | base64 | tr -d '\n' > tail.b64
+            echo "::error title=package-log-tail-b64::$(cat tail.b64)"
+            exit "$ec"
+          fi
+
+      # A step timeout bypasses the shell's own error handler, so preserve its last output in a separate step.
+      - name: Report packaging failure details
+        if: failure()
+        shell: bash
+        run: |
+          if [ -f package.log ]; then
+            tail -c 4000 package.log \
+              | sed -E -e 's#(//)[^/@" '"'"']+:[^/@" '"'"']+@#\1***:***@#g' -e 's/[[:cntrl:]]/ /g' \
+              | base64 | tr -d '\n' > tail.b64
+            echo "::error title=packaging-failure-tail-b64::$(cat tail.b64)"
+          fi
+
+      - name: No secrets in the built files
+        run: node scripts/scan-dist.mjs dist
+
+      # the built app starts (with its fuses and ASAR integrity check active), loads index.html, and is still running 25 s later
+      - name: The app starts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:SC_NO_COUNT = "1"
+          $p = Start-Process -FilePath "dist/win-unpacked/Moonwave.exe" -RedirectStandardOutput "start.out.log" -RedirectStandardError "start.err.log" -PassThru
+          Start-Sleep -Seconds 25
+          $ok = -not $p.HasExited
+          if ($ok) {
+            Write-Host "running after 25 s (PID $($p.Id))"
+            & taskkill /F /T /PID $p.Id | Out-Null
+            $null = $p.WaitForExit(5000)
+          } else {
+            Write-Host "exited on start (code $($p.ExitCode))"
+          }
+          $logFile = Join-Path $env:APPDATA "Moonwave\logs\main.log"
+          $combined = @()
+          foreach ($f in @("start.out.log", "start.err.log", $logFile)) {
+            if (Test-Path $f) {
+              $combined += "=== $f ==="
+              $combined += Get-Content $f -Tail 40 | ForEach-Object {
+                ($_ -replace '://[^/@ ]+@', '://***@') -replace '\b\d{1,3}(\.\d{1,3}){3}\b', 'x.x.x.x'
+              }
+            }
+          }
+          $combined | ForEach-Object { Write-Host $_ }
+          $pageLoaded = (Test-Path $logFile) -and (Select-String -Path $logFile -Pattern "start: page loaded" -Quiet)
+          $crashed = (Test-Path $logFile) -and (Select-String -Path $logFile -Pattern "page process gone|page didn't load|uncaught:" -Quiet)
+          if ((-not $ok) -or (-not $pageLoaded) -or $crashed) {
+            $text = (($combined -join "`n") -replace '[\x00-\x08\x0B\x0C\x0E-\x1F]', ' ')
+            if ($text.Length -gt 2000) { $text = $text.Substring($text.Length - 2000) }
+            $b64 = [Convert]::ToBase64String([Text.Encoding]::UTF8.GetBytes("ok=$ok loaded=$pageLoaded crashed=$crashed`n$text"))
+            Write-Output "::error title=start-log-tail-b64::$b64"
+            exit 1
+          }
+
+      - name: The app starts (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          SC_NO_COUNT=1 "dist/mac-arm64/Moonwave.app/Contents/MacOS/Moonwave" > start.log 2>&1 &
+          pid=$!
+          sleep 25
+          if kill -0 "$pid" 2>/dev/null; then kill "$pid"; ok=1; echo "running after 25 s"; else ok=0; echo "exited on start"; fi
+          wait "$pid" 2>/dev/null || true
+          LOG_FILE="$HOME/Library/Application Support/Moonwave/logs/main.log"
+          {
+            echo "=== start.log ==="
+            tail -n 40 start.log 2>/dev/null || true
+            echo "=== main.log ==="
+            tail -n 40 "$LOG_FILE" 2>/dev/null || echo "(no main.log)"
+          } | sed -E 's#://[^/@ ]+@#://***@#g; s#[0-9]{1,3}(\.[0-9]{1,3}){3}#x.x.x.x#g' > combined.log
+          cat combined.log
+          loaded=0; crashed=0
+          if [ -f "$LOG_FILE" ] && grep -q "start: page loaded" "$LOG_FILE"; then loaded=1; fi
+          if [ -f "$LOG_FILE" ] && grep -qE "page process gone|page didn't load|uncaught:" "$LOG_FILE"; then crashed=1; fi
+          if [ "$ok" != 1 ] || [ "$loaded" != 1 ] || [ "$crashed" != 0 ]; then
+            b64="$( (echo "ok=$ok loaded=$loaded crashed=$crashed"; tail -c 2000 combined.log) | tr '\r\n' '  ' | base64 | tr -d '\n' )"
+            echo "::error title=start-log-tail-b64::$b64"
+            exit 1
+          fi
+
+      - name: The app starts (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get install -y -qq fuse3 > /dev/null
+          chmod +x dist/*.AppImage
+          SC_NO_COUNT=1 xvfb-run -a dist/*.AppImage --no-sandbox > start.log 2>&1 &
+          pid=$!
+          sleep 25
+          if kill -0 "$pid" 2>/dev/null; then kill "$pid"; ok=1; echo "running after 25 s"; else ok=0; echo "exited on start"; fi
+          wait "$pid" 2>/dev/null || true
+          LOG_FILE="$HOME/.config/Moonwave/logs/main.log"
+          {
+            echo "=== start.log ==="
+            tail -n 40 start.log 2>/dev/null || true
+            echo "=== main.log ==="
+            tail -n 40 "$LOG_FILE" 2>/dev/null || echo "(no main.log)"
+          } | sed -E 's#://[^/@ ]+@#://***@#g; s#[0-9]{1,3}(\.[0-9]{1,3}){3}#x.x.x.x#g' > combined.log
+          cat combined.log
+          loaded=0; crashed=0
+          if [ -f "$LOG_FILE" ] && grep -q "start: page loaded" "$LOG_FILE"; then loaded=1; fi
+          if [ -f "$LOG_FILE" ] && grep -qE "page process gone|page didn't load|uncaught:" "$LOG_FILE"; then crashed=1; fi
+          if [ "$ok" != 1 ] || [ "$loaded" != 1 ] || [ "$crashed" != 0 ]; then
+            b64="$( (echo "ok=$ok loaded=$loaded crashed=$crashed"; tail -c 2000 combined.log) | tr '\r\n' '  ' | base64 | tr -d '\n' )"
+            echo "::error title=start-log-tail-b64::$b64"
+            exit 1
+          fi
+
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f # v6.0.0
+        with:
+          name: ci-${{ matrix.name }}
+          path: |
+            dist/*.exe
+            dist/*.dmg
+            dist/*.zip
+            dist/*.AppImage
+            dist/*.deb
+            dist/*.blockmap
+            dist/latest*.yml
+          if-no-files-found: warn
+          retention-days: 3
+
+      - name: Stop the loopback mirror
+        if: always()
+        shell: bash
+        run: |
+          M_ROOT="${RUNNER_TEMP:-${TMPDIR:-/tmp}}/ci-electron-mirror"
+          if [ -f "$M_ROOT/server.pid" ]; then kill "$(cat "$M_ROOT/server.pid")" 2>/dev/null || true; echo "mirror stopped"; else echo "no mirror to stop"; fi
+
+  windows-tests:
+    name: Unit tests · Windows
+    runs-on: windows-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
+      - uses: actions/setup-node@2028fbc5c25fe9cf00d9f06a71cc4710d4507903 # v6.0.0
+        with:
+          node-version: 24
+          cache: npm
+      - name: Install dependencies
+        run: npm ci --ignore-scripts
+      - name: Run unit tests
+        shell: bash
+        run: |
+          set +e
+          node --test --test-reporter=tap "src/**/*.test.ts" "scripts/**/*.test.mjs" > tests.log 2>&1
+          code=$?
+          cat tests.log
+          if [ "$code" -ne 0 ]; then
+            node -e 'const s=require("node:fs").readFileSync("tests.log","utf8");const lines=s.split(/\r?\n/);let out=[];for(let i=0;i<lines.length;i++)if(/^\s*not ok\b/.test(lines[i]))out.push(lines.slice(i,i+30).join("\n"));const text=(out.join("\n\n")||lines.slice(-60).join("\n")).slice(0,12000);console.log("::error title=Windows unit test failures::"+text.replace(/%/g,"%25").replace(/\r/g,"%0D").replace(/\n/g,"%0A"))'
+            exit "$code"
+          fi
+      # Path handling and SQLite file locks differ on Windows; test the API here too.
+      - name: Run server tests
+        run: npm run test:server

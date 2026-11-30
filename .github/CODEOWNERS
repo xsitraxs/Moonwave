@@ -1,0 +1,14 @@
+# Who must review what. This file can only ask for a review; whether a review is *required* is a branch-protection
+# setting (Settings → Branches → Require review from Code Owners), which only the repository owner can turn on.
+#
+# @xsitraxs is the repository's owner. If someone else ever owns the build or the server, put their handle (or a team)
+# below. An entry naming a user who can't be found is silently ignored, so it has to be a real handle for the
+# protection to mean anything.
+*       @xsitraxs
+
+# The pieces where a mistake costs the most: what gets signed and shipped, and what the server trusts.
+/.github/               @xsitraxs
+/scripts/               @xsitraxs
+/build*                 @xsitraxs
+/server/                @xsitraxs
+/SECURITY.md            @xsitraxs

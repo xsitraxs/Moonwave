@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="12 8 76 76">
+<!-- the macOS menu bar icon: Moonwave's moon with the sea's line cut through it, black on clear (a "template" image:
+     macOS colours it for the light or dark menu bar) -->
+<defs><mask id="cut"><rect x="0" y="0" width="100" height="100" fill="#fff"/><path d="M8 62 C 24 54 36 68 52 61 S 78 50 94 57" fill="none" stroke="#000" stroke-width="7" stroke-linecap="round"/></mask></defs>
+<circle cx="50" cy="46" r="34" fill="#000" mask="url(#cut)"/>
+</svg>

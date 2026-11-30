@@ -1,0 +1,185 @@
+import { memo, useId, type KeyboardEvent } from "react";
+import { artwork, isLocalTrack, type Track } from "@shared/types";
+import { useT } from "@/i18n";
+import { duration } from "@/lib/format";
+import { availabilityState } from "@/lib/availability";
+import { call } from "@/lib/sky";
+import { toggleLike, useCanLike, useLiked } from "@/state/likes";
+import { useNav } from "@/state/nav";
+import { player, useSubs } from "@/state/player";
+import { useSettings } from "@/state/settings";
+import { useUi } from "@/state/ui";
+import Icon from "../ui/Icon";
+import AvailabilityBadge from "./AvailabilityBadge";
+
+export const ROW_HEIGHT = 56;
+
+/** Yellow marker stroke at the left edge of the playing row. */
+function MarkerStroke() {
+  return (
+    <svg aria-hidden="true" viewBox="0 0 8 56" preserveAspectRatio="none" className="absolute left-0 top-1 h-[calc(100%-0.5rem)] w-2 text-glow">
+      <path d="M4.2 2 C 3.1 14, 5 27, 3.6 40 C 3.2 46, 4.6 51, 4 54" fill="none" stroke="currentColor" strokeWidth={4} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
+    </svg>
+  );
+}
+
+interface Props {
+  track: Track;
+  index: number;
+  current: boolean;
+  playing: boolean;
+  onPlay: (index: number) => void;
+  /** roving tabindex: only the row the arrows move between may be tabbed into */
+  focused: boolean;
+}
+
+/**
+ * One track. Plain and readable — no filters here, there are thousands of these. The playing one gets the marker
+ * stroke, a scratched ✦ and its title in --glow. Double-click or Enter plays; ↑/↓ move between rows.
+ */
+function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
+  const t = useT();
+  const hintId = useId();
+  const go = useNav((s) => s.go);
+  const openMenu = useUi((s) => s.openMenu);
+  const canLike = useCanLike();
+  const localLikes = useSettings((s) => s.prefs.localLikes);
+  const showLike = canLike && (!isLocalTrack(track.id) || localLikes);
+  const liked = useLiked(track.id);
+  // a protected track plays through another upload when substitution is on (and one exists)
+  const subOn = useSettings((s) => track.playability !== "ok" && s.prefs.substitute && !s.prefs.noSubstitute.includes(track.id));
+  const sub = useSubs((s) => (track.playability === "ok" ? undefined : s.byTrack[track.id]));
+  const alt = subOn && sub?.state === "found" ? sub.candidates[sub.pick] : undefined;
+  const unplayable = (track.playability === "blocked" || track.playability === "drm") && (!subOn || sub?.state === "none");
+  const badge = track.playability === "ok" ? null : alt ? t.alt : unplayable ? t.soundcloudOnly : t[track.playability];
+  const preview = track.playability === "preview";
+  const meaning = preview ? t.previewMeaning : track.playability === "drm" ? t.drmMeaning : "";
+  const state = availabilityState({ alternate: !!alt, substitute: subOn, unplayable, preview, none: sub?.state === "none", failed: !!sub?.failed });
+  const detail = {
+    alternate: alt ? t.altHint(alt.user.username) : "",
+    off: t.replacementOff,
+    unavailable: t.unplayable,
+    previewOnly: t.previewOnly,
+    replacePreview: t.willSubstitutePreview,
+    replaceProtected: t.willSubstitute,
+  }[state];
+  const hint = [meaning, detail].filter(Boolean).join(" ");
+
+  const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
+    if (e.target !== e.currentTarget) return;
+    if (e.key === "Enter") onPlay(index);
+    else if (e.key === "ContextMenu" || (e.shiftKey && e.key === "F10")) {
+      e.preventDefault();
+      const r = e.currentTarget.getBoundingClientRect();
+      openMenu(r.left + 48, r.top + r.height / 2, track);
+    }
+  };
+
+  return (
+    <div
+      role="row"
+      tabIndex={focused ? 0 : -1}
+      data-index={String(index)}
+      aria-rowindex={index + 1}
+      aria-current={current || undefined}
+      aria-disabled={unplayable || undefined}
+      title={badge ? hint : undefined}
+      aria-describedby={badge ? hintId : undefined}
+      onDoubleClick={() => onPlay(index)}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        openMenu(e.clientX, e.clientY, track);
+      }}
+      onKeyDown={onKey}
+      className={`group relative grid h-full grid-cols-[2.25rem_2.75rem_minmax(0,1fr)_auto_3.5rem] items-center gap-3 rounded-md pl-3 pr-2 outline-offset-[-2px] transition-colors motion-color hover:bg-white/[0.06] focus-within:bg-white/[0.05] ${unplayable ? "opacity-45" : ""}`}
+    >
+      {current && <MarkerStroke />}
+      <button
+        type="button"
+        tabIndex={-1}
+        aria-label={current && playing ? t.pause : `${t.play}: ${track.title}`}
+        onClick={() => onPlay(index)}
+        className="grid h-8 w-8 place-items-center font-type text-xs text-muted"
+      >
+        {current ? (
+          <>
+            <span className={`text-base text-glow group-hover:hidden ${playing ? "" : "opacity-70"}`} aria-hidden="true">
+              ✦
+            </span>
+            <Icon name={playing ? "pause" : "play"} size={16} className="hidden text-glow group-hover:block" />
+          </>
+        ) : (
+          <>
+            <span className="group-hover:hidden">{index + 1}</span>
+            <Icon name="play" size={16} className="hidden text-text group-hover:block" />
+          </>
+        )}
+      </button>
+      <div className="h-10 w-10" role="gridcell">
+        <button
+          type="button"
+          tabIndex={-1}
+          aria-label={current && playing ? t.pause : `${t.play}: ${track.title}`}
+          onClick={() => onPlay(index)}
+          className="relative h-full w-full overflow-hidden rounded-sm bg-[var(--paper)] ring-1 ring-inset ring-white/[0.06] transition-all group-hover:ring-white/20"
+        >
+          {track.artworkUrl && <img src={artwork(track.artworkUrl, "large") ?? undefined} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" draggable={false} />}
+          <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100">
+            <Icon name={current && playing ? "pause" : "play"} size={14} />
+          </span>
+        </button>
+      </div>
+      <div className="min-w-0" role="gridcell">
+        <button type="button" tabIndex={-1} onClick={() => go({ name: "track", id: track.id })} className="block max-w-full truncate text-left text-[15px] font-semibold text-text hover:underline">
+          {track.title}
+        </button>
+        <div className="flex min-w-0 items-center gap-2 text-[13px] text-muted" role="gridcell">
+          <button type="button" tabIndex={-1} className="truncate hover:text-text hover:underline" onClick={() => go({ name: "profile", userId: track.user.id })}>
+            {track.artist}
+          </button>
+          {badge && <AvailabilityBadge id={hintId} label={badge} hint={hint} alternate={!!alt} />}
+        </div>
+      </div>
+      <div className="flex items-center gap-0.5 opacity-0 transition-opacity motion-color group-focus-within:opacity-100 group-hover:opacity-100">
+        {unplayable && (
+          <button type="button" aria-label={t.openOnSoundCloud} title={t.openOnSoundCloud} className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-white/[0.08] hover:text-text" onClick={() => void call("shell:open", track.permalinkUrl)}>
+            <Icon name="external" size={17} />
+          </button>
+        )}
+        {showLike && (
+          <button
+            type="button"
+            aria-label={liked ? t.unlike : t.like}
+            title={liked ? t.unlike : t.like}
+            aria-pressed={liked}
+            className={`grid h-8 w-8 place-items-center rounded-full transition-colors motion-color hover:bg-white/[0.08] ${liked ? "text-glow" : "text-muted hover:text-text"}`}
+            onClick={() => void toggleLike(track)}
+          >
+            <Icon name="heart" size={16} filled={liked} />
+          </button>
+        )}
+        <button type="button" aria-label={t.playNext} title={t.playNext} className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-white/[0.08] hover:text-text" onClick={() => player.playNext(track)}>
+          <Icon name="playNext" size={18} />
+        </button>
+        <button type="button" aria-label={t.addToQueue} title={t.addToQueue} className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-white/[0.08] hover:text-text" onClick={() => player.addToQueue(track)}>
+          <Icon name="queue" size={18} />
+        </button>
+        <button
+          type="button"
+          aria-label={t.moreActions}
+          title={t.moreActions}
+          className="grid h-8 w-8 place-items-center rounded-full text-muted hover:bg-white/[0.08] hover:text-text"
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(r.right, r.bottom + 4, track);
+          }}
+        >
+          <Icon name="more" size={17} />
+        </button>
+      </div>
+      <div className="text-right font-type text-xs text-muted tabular-nums" role="gridcell">{duration(track.durationMs)}</div>
+    </div>
+  );
+}
+
+export default memo(TrackRow);
