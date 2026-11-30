@@ -301,6 +301,17 @@ function Diagnostics() {
 
 /** Settings. Everything is saved at once; main applies what it is responsible for (tray, autostart, shortcuts). */
 /** The settings in tabs, so nothing is far down a long page; the tab stays while the app runs. */
+function SettingHint({ summary, details }: { summary: string; details: string }) {
+  const t = useT();
+  return <>
+    {summary}
+    <details className="mt-1">
+      <summary className="w-fit cursor-pointer underline underline-offset-2">{t.settingsDetails}</summary>
+      <p className="mt-2">{details}</p>
+    </details>
+  </>;
+}
+
 type Tab = "playback" | "look" | "app" | "hidden" | "friends" | "network" | "account";
 
 export default function Settings() {
@@ -310,8 +321,8 @@ export default function Settings() {
     ["playback", t.secPlayback],
     ["look", t.secAppearance],
     ["app", t.settingsApp],
-    ["hidden", t.secHidden],
-    ["friends", t.messengerSettings],
+    ["hidden", t.settingsHiddenTab],
+    ["friends", t.settingsMessengerTab],
     ["network", t.secNetwork],
     ["account", t.secAccount],
   ];
@@ -348,8 +359,8 @@ export default function Settings() {
       { tab: "app" as Tab, tabLabel: t.settingsApp, label: t.secHotkeys, keywords: "hotkeys shortcuts клавиши глобальные" },
       { tab: "app" as Tab, tabLabel: t.settingsApp, label: t.secMemory, keywords: "memory cache кэш память data папка" },
       { tab: "app" as Tab, tabLabel: t.settingsApp, label: t.secUpdates, keywords: "updates обновления version версия" },
-      { tab: "hidden" as Tab, tabLabel: t.secHidden, label: t.secHidden, keywords: "hidden скрытые keywords слова фильтры block" },
-      { tab: "friends" as Tab, tabLabel: t.messengerSettings, label: t.messengerSettings, keywords: "friends друзья messenger сообщения rooms комнаты" },
+      { tab: "hidden" as Tab, tabLabel: t.settingsHiddenTab, label: t.secHidden, keywords: "hidden скрытые keywords слова фильтры block" },
+      { tab: "friends" as Tab, tabLabel: t.settingsMessengerTab, label: t.messengerSettings, keywords: "friends друзья messenger сообщения rooms комнаты" },
       { tab: "network" as Tab, tabLabel: t.secNetwork, label: t.secNetwork, keywords: "network сеть proxy прокси socks http diagnostics диагностика" },
       { tab: "account" as Tab, tabLabel: t.secAccount, label: t.secAccount, keywords: "account аккаунт backup бэкап export import logout выход about" },
     ],
@@ -362,7 +373,7 @@ export default function Settings() {
   }, [query, searchIndex]);
 
   return (
-    <Screen label={t.settings}>
+    <Screen label={t.settings} extraBottomSpace>
       <ScreenTitle meta={`${t.version} ${__APP_VERSION__}`}>{t.settings.toLowerCase()}</ScreenTitle>
 
       <div className="relative mb-4">
@@ -412,10 +423,10 @@ export default function Settings() {
       {tab === "playback" && (
         <>
           <Section title={t.secPlayback}>
-            <Row label={t.localLikes} hint={t.localLikesHint}>
+            <Row label={t.localLikes} hint={<SettingHint summary={t.localLikesHint} details={t.localLikesHintDetails} />}>
               <Toggle on={prefs.localLikes} onChange={(v) => setPref("localLikes", v)} label={t.localLikes} />
             </Row>
-            <Row label={t.substitute} hint={t.substituteHint}>
+            <Row label={t.substitute} hint={<SettingHint summary={t.substituteHint} details={t.substituteHintDetails} />}>
               <Toggle on={prefs.substitute} onChange={(v) => setPref("substitute", v)} label={t.substitute} />
             </Row>
             {prefs.substitute && (
@@ -439,7 +450,7 @@ export default function Settings() {
               <span className="w-12 text-right font-type text-sm text-muted">{prefs.crossfade ? t.seconds(prefs.crossfade) : t.off}</span>
               <Slider value={prefs.crossfade} min={0} max={12} step={1} onChange={(v) => setPref("crossfade", v)} label={t.crossfade} />
             </Row>
-            <Row label={t.streamQuality} hint={t.streamQualityHint}>
+            <Row label={t.streamQuality} hint={t.streamQualityHint} wide>
               <Choice
                 label={t.streamQuality}
                 value={prefs.streamQuality}

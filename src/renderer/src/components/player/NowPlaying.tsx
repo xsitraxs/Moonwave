@@ -1,3 +1,4 @@
+import { lyricsEscape } from "@shared/lyricsChoice";
 import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion } from "framer-motion";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { artwork, isLocalTrack, type Lyrics, type Track } from "@shared/types";
@@ -126,7 +127,7 @@ const FullVolume = memo(function FullVolume({ width }: { width: number }) {
   const muted = usePlayer((s) => s.muted);
   const shown = muted ? 0 : volume;
   return (
-    <div className="mt-3 flex items-center gap-2.5" style={{ width }}>
+    <div className="group/volume relative mt-3 flex items-center gap-2.5" style={{ width }}>
       <button type="button" onClick={player.toggleMute} aria-label={muted ? t.unmute : t.mute} title={muted ? t.unmute : t.mute} className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted hover:text-text">
         <Icon name={muted || volume === 0 ? "mute" : "volume"} size={16} />
       </button>
@@ -137,11 +138,13 @@ const FullVolume = memo(function FullVolume({ width }: { width: number }) {
         step={0.01}
         value={shown}
         aria-label={t.volume}
+        aria-valuetext={`${Math.round(shown * 100)}%`}
         onChange={(e) => player.setVolume(Number(e.target.value))}
         onWheel={(e) => player.setVolume(volume + (e.deltaY < 0 ? 0.05 : -0.05))}
         className="s-vol !w-auto flex-1"
         style={{ "--fill": `${shown * 100}%` } as CSSProperties}
       />
+      <output aria-hidden="true" className="pointer-events-none absolute -top-5 right-0 rounded bg-black/80 px-2 text-xs tabular-nums text-white opacity-0 group-focus-within/volume:opacity-100 group-active/volume:opacity-100">{Math.round(shown * 100)}%</output>
     </div>
   );
 });
@@ -470,6 +473,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
 
 /** The right side: synced words, plain words (until they are synced, when Auto-sync is on), or nothing. */
 const Words = memo(function Words({ track }: { track: Track }) {
+  const t = useT();
   const q = useShownLyrics(track);
   const l = q.data;
   if (q.isPending) return <LyricsSkeleton />;
@@ -477,19 +481,19 @@ const Words = memo(function Words({ track }: { track: Track }) {
   if (l?.plain)
     return (
       <div className="np-lines h-full overflow-y-auto pr-10" data-keys-own>
-        <p className="whitespace-pre-line py-[18vh] text-[1.35rem] font-medium leading-relaxed text-text/80">{l.plain}</p>
+        <p className="whitespace-pre-line py-[18vh] text-[1.35rem] font-medium leading-relaxed text-white/90">{l.plain}</p>
       </div>
     );
-  return null;
+  return <div className="flex h-full min-h-40 items-center justify-center px-6 text-center text-lg text-white/90" role="status">{q.isError ? t.lyricsOffline : l?.instrumental ? t.lyricsInstrumental : t.lyricsNone}</div>;
 });
 
 function hasWords(l: Lyrics | null | undefined) {
   return !!(l?.synced?.length || l?.plain);
 }
 
-const TABS: { id: FullTab; icon: "lyrics" | "queue" | "wave" }[] = [
+const TABS: { id: FullTab; icon: "lyrics" | "playNext" | "wave" }[] = [
   { id: "lyrics", icon: "lyrics" },
-  { id: "queue", icon: "queue" },
+  { id: "queue", icon: "playNext" },
   { id: "visualizer", icon: "wave" },
 ];
 
@@ -609,18 +613,6 @@ function StudioFull() {
   const sound = useStreamTrack(track);
   const from = useSourceLabel();
 
-  // Esc leaves the full screen player, unless something on top of it takes the key: a menu, a sheet or a dialog
-  // closes itself on the same press (its element is still in the page while this runs), and a text field keeps it
-  useEffect(() => {
-    const key = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || e.defaultPrevented) return;
-      if ((e.target as HTMLElement | null)?.closest?.("input, textarea, select, [contenteditable='true']")) return;
-      if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return;
-      close();
-    };
-    window.addEventListener("keydown", key);
-    return () => window.removeEventListener("keydown", key);
-  }, [close]);
   const canSend = useSocial((s) => !!s.status?.profile);
   const openSend = useSocial((s) => s.openSend);
   const words = useShownLyrics(track);
@@ -628,7 +620,26 @@ function StudioFull() {
   // looking for the words by hand (for this track only)
   const [searchFor, setSearchFor] = useState<number | null>(null);
   const searching = !!track && searchFor === track.id;
-  const right = !!track && (tab === "queue" || (tab === "lyrics" && (hasLyrics || searching)));
+  const searchAction = useRef<HTMLButtonElement>(null);
+  const endSearch = () => {
+    setSearchFor(null);
+    requestAnimationFrame(() => searchAction.current?.focus());
+  };
+  useEffect(() => {
+    const key = (e: KeyboardEvent) => {
+      if (e.key !== "Escape") return;
+      const action = lyricsEscape(searching, e.defaultPrevented || e.repeat || !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+      if (!action) return;
+      e.preventDefault();
+      if (action === "search") {
+        setSearchFor(null);
+        requestAnimationFrame(() => searchAction.current?.focus());
+      } else close();
+    };
+    window.addEventListener("keydown", key);
+    return () => window.removeEventListener("keydown", key);
+  }, [close, searching]);
+  const right = !!track && (tab === "queue" || tab === "lyrics");
   const label = (id: FullTab) => (id === "lyrics" ? t.lyrics : id === "queue" ? t.queue : t.visualizer);
   // the sound along the bottom (Spectrum settings) takes room from the stage
   const spec = useSettings((s) => s.prefs.spectrum);
@@ -673,7 +684,7 @@ function StudioFull() {
               {t.sendToFriends}
             </button>
           )}
-          <button type="button" className="s-ib s-glass !h-[30px] !w-[30px]" onClick={close} aria-label={t.fullPlayerClose} title={t.fullPlayerClose}>
+          <button type="button" className="no-drag grid h-full w-12 place-items-center text-muted hover:bg-[var(--row-hover)] hover:text-text" onClick={close} aria-label={t.fullPlayerClose} title={t.fullPlayerClose}>
             <Icon name="collapse" size={14} />
           </button>
           <div className="ml-1 h-full">
@@ -686,55 +697,29 @@ function StudioFull() {
           {tab === "queue" ? (
             <div className="s-fullq-panel s-glass w-full max-w-[540px]">{listeners ? <RoomPanel /> : <QueuePanel showCurrent={false} />}</div>
           ) : searching ? (
-            <div className="w-full max-w-[560px] overflow-y-auto pt-[12vh]" data-keys-own>
-              <ManualSearch track={track} onDone={() => setSearchFor(null)} />
+            <div className="lyrics-search-surface my-6 max-h-full w-full max-w-[560px] overflow-y-auto rounded-xl p-4" data-keys-own>
+              <ManualSearch key={track.id} track={track} onDone={endSearch} />
             </div>
           ) : (
-            <div className="flex min-h-0 w-full max-w-[640px]">
-              <Words key={track.id} track={track} />
+            <div className={`lyrics-stage relative flex min-h-0 w-full max-w-[640px] flex-col ${tab === "lyrics" ? "" : "hidden"}`}>
+              <div className="min-h-0 flex-1"><Words key={track.id} track={track} /></div>
+              {!words.isPending && <div className="lyrics-actions flex shrink-0 flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
+                {hasWords(words.data) && <LyricsSource lyrics={words.data} syncing={words.syncing} />}
+                {words.isError && <button type="button" className="s-btn" onClick={() => void words.refetch()}>{t.tryAgain}</button>}
+                <button ref={searchAction} type="button" className="s-btn" onClick={() => setSearchFor(track.id)}>{hasWords(words.data) ? t.lyricsWrong : t.lyricsSearch}</button>
+              </div>}
             </div>
           )}
         </StudioBody>
       ) : (
         <p className="relative grid h-full place-items-center text-sm text-muted">{t.nothingPlaying}</p>
       )}
-      {track && tab === "lyrics" && !words.isPending && (
-        <p className="np-ui absolute bottom-5 left-6 flex items-center gap-1.5 text-[11px] text-[var(--s-dim)]">
-          <Icon name="lyrics" size={14} />
-          {searching ? (
-            <button type="button" className="hover:text-text" onClick={() => setSearchFor(null)}>
-              {t.cancel}
-            </button>
-          ) : hasWords(words.data) ? (
-            <>
-              <LyricsSource lyrics={words.data} syncing={words.syncing} /> ·
-              <button type="button" className="hover:text-text" onClick={() => setSearchFor(track.id)}>
-                {t.lyricsWrong}
-              </button>
-            </>
-          ) : words.isError ? (
-            <>
-              {t.lyricsOffline}
-              <button type="button" className="text-muted hover:text-text" onClick={() => void words.refetch()}>
-                {t.tryAgain}
-              </button>
-            </>
-          ) : (
-            <>
-              {t.noLyricsShort} ·
-              <button type="button" className="text-muted hover:text-text" onClick={() => setSearchFor(track.id)}>
-                {t.lyricsSearch}
-              </button>
-            </>
-          )}
-        </p>
-      )}
       {track && tab === "lyrics" && <ReviewBar track={track} />}
       {track && bottomBand && <BottomSpectrum look={spec} />}
       <SpectrumPopover open={specOpen} onClose={() => setSpecOpen(false)} />
       <div className="s-dock s-glass" role="tablist">
         {TABS.map((x) => (
-          <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? "on" : ""} onClick={() => setTab(x.id)}>
+          <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? "on" : ""} title={x.id === "visualizer" ? t.visualizerModeHint : undefined} onClick={() => setTab(x.id)}>
             <Icon name={x.icon} size={14} />
             {label(x.id)}
           </button>
@@ -748,9 +733,10 @@ function StudioFull() {
           }}
           aria-expanded={specOpen}
           data-spectrum-toggle
+          title={t.spectrumModeHint}
         >
           <Icon name="sparkle" size={14} />
-          {t.spectrum}
+          {t.spectrumSettings}
         </button>
         <button
           type="button"
@@ -782,15 +768,29 @@ function OgFull() {
   const sound = useStreamTrack(track);
   const studio = useSettings((s) => s.prefs.look.design === "studio");
   const words = useShownLyrics(track);
-  const split = !!track && (words.isPending || hasWords(words.data));
+  const split = !!track;
+  const [searchFor, setSearchFor] = useState<number | null>(null);
+  const searching = !!track && searchFor === track.id;
+  const searchAction = useRef<HTMLButtonElement>(null);
+  const endSearch = () => {
+    setSearchFor(null);
+    requestAnimationFrame(() => searchAction.current?.focus());
+  };
 
   useEffect(() => {
     const key = (e: KeyboardEvent) => {
-      if (e.key === "Escape" && !e.defaultPrevented) close();
+      if (e.key !== "Escape") return;
+      const action = lyricsEscape(searching, e.defaultPrevented || e.repeat || !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'));
+      if (!action) return;
+      e.preventDefault();
+      if (action === "search") {
+        setSearchFor(null);
+        requestAnimationFrame(() => searchAction.current?.focus());
+      } else close();
     };
     window.addEventListener("keydown", key);
     return () => window.removeEventListener("keydown", key);
-  }, [close]);
+  }, [close, searching]);
 
   return (
     <motion.section
@@ -815,18 +815,19 @@ function OgFull() {
         <div className={`relative grid h-full min-h-0 gap-10 px-12 pb-8 pt-10 ${split ? "grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" : "grid-cols-1"}`}>
           <Stage track={track} sound={sound} />
           {split && (
-            <div className="flex min-h-0 min-w-0">
-              <Words key={track.id} track={track} />
+            searching ? <div className="lyrics-search-surface min-h-0 overflow-y-auto rounded-xl p-4"><ManualSearch key={track.id} track={track} onDone={endSearch} /></div> :
+            <div className="lyrics-stage relative flex min-h-0 min-w-0 flex-col">
+              <div className="min-h-0 flex-1"><Words key={track.id} track={track} /></div>
+              {!words.isPending && <div className="lyrics-actions flex flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
+                {hasWords(words.data) && <LyricsSource lyrics={words.data} syncing={words.syncing} />}
+                {words.isError && <button type="button" className="s-btn" onClick={() => void words.refetch()}>{t.tryAgain}</button>}
+                <button ref={searchAction} type="button" className="s-btn" onClick={() => setSearchFor(track.id)}>{hasWords(words.data) ? t.lyricsWrong : t.lyricsSearch}</button>
+              </div>}
             </div>
           )}
         </div>
       ) : (
         <p className="relative grid h-full place-items-center font-type text-sm text-muted">{t.nothingPlaying}</p>
-      )}
-      {split && words.data && (
-        <p className="absolute bottom-3 left-5 font-type text-[0.65rem] text-muted/60">
-          <LyricsSource lyrics={words.data} syncing={words.syncing} />
-        </p>
       )}
     </motion.section>
   );

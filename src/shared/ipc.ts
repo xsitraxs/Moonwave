@@ -382,6 +382,7 @@ export interface InvokeMap {
   "lyrics:search": (text: string) => LyricsHit[];
   /** use this LRCLIB record for the track from now on */
   "lyrics:pick": (trackId: number, lyricsId: number) => Lyrics | null;
+  "lyrics:undoPick": (trackId: number, lyricsId: number) => Lyrics | null;
   /** the user's own words for a track (plain, or LRC with times); null takes them away. The words now, or null to look again */
   "lyrics:setOwn": (track: { trackId: number; artist: string; title: string }, text: string | null) => Lyrics | null;
   /** my own timed words for a track, sent for the moderator to approve for everyone */
@@ -681,6 +682,7 @@ export const INVOKE_CHANNELS = [
   "lyrics:get",
   "lyrics:search",
   "lyrics:pick",
+  "lyrics:undoPick",
   "lyrics:setOwn",
   "lyrics:suggest",
   "lyrics:suggestion",

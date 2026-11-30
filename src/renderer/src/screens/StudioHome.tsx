@@ -451,7 +451,7 @@ function DjBanner() {
         )}
       </div>
       <DjToggle />
-      <button type="button" onClick={() => open("dj", { name: "dj" })} className="shrink-0 text-[13px] font-medium text-muted transition-colors motion-color hover:text-text">
+      <button type="button" onClick={() => open("dj", { name: "dj" })} className="s-btn shrink-0">
         {t.djOpenPage}
       </button>
     </section>

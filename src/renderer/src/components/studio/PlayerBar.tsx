@@ -365,7 +365,7 @@ export default function StudioPlayerBar() {
                 openFull();
               }}
             />
-            <Btn icon="queue" label={t.queue} on={sideQueue} alwaysPressed expanded={sideQueue} controls="studio-queue" queueToggle onClick={toggleSideQueue} />
+            <Btn icon="playNext" label={t.queue} on={sideQueue} alwaysPressed expanded={sideQueue} controls="studio-queue" queueToggle onClick={toggleSideQueue} />
           </div>
           <span className="s-player-sep" aria-hidden="true" />
           <div className="s-player-group">

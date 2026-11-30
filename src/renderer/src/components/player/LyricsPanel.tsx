@@ -2,6 +2,7 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { enter, exit, shiftPx } from "@/lib/motion";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { confirmLyricsChoice, lyricsDurationMismatch, lyricsPreview } from "@shared/lyricsChoice";
 import { largestMove } from "@shared/fitTiming";
 import type { Lyrics, LyricsHit, SyncRequest, Track } from "@shared/types";
 import { useT } from "@/i18n";
@@ -9,6 +10,7 @@ import { duration } from "@/lib/format";
 import { currentTime } from "@/audio/engine";
 import { getActivity } from "@/lib/activity";
 import { fastLines, lineIndexAt } from "@/lib/lyricsTiming";
+import { addTapMark, tapSyncAction, undoTapPosition } from "@/lib/tapSync";
 import { syncLyrics, useLyricsSync } from "@/lib/lyricsSync";
 import { call } from "@/lib/sky";
 import { holdTrack, player, useCurrentTrack, usePlayer, usePosition, useStreamTrack } from "@/state/player";
@@ -37,9 +39,11 @@ export function LyricsSource({ lyrics, syncing = false }: { lyrics: Lyrics | nul
   const byWord = !!lyrics?.synced?.some((l) => (l.words?.length ?? 0) > 1);
   return (
     <>
-      {syncing ? (lyrics?.synced?.length ? t.lyricsChecking : t.lyricsSyncing) : lyrics?.aligned ? t.lyricsAligned : lyrics?.synced?.length ? (byWord ? t.syncedByWord : t.syncedByLine) : t.lyricsWord}
+      {t.lyricsSyncLabel}{" "}
+      {syncing ? (lyrics?.synced?.length ? t.lyricsChecking : t.lyricsSyncing) : lyrics?.synced?.length ? (byWord ? t.lyricsSyncWords : t.lyricsSyncLines) : t.lyricsNotSynced}
+      {!syncing && lyrics?.aligned && `, ${t.lyricsAligned}`}
       {!syncing && lyrics?.fitted && `, ${Math.abs(lyrics.fitted.scale - 1) < 0.005 ? t.lyricsShifted(lyrics.fitted.shift) : t.lyricsStretched(lyrics.fitted.scale)}`}
-      {" · "}
+      {" · "}{t.lyricsSourceLabel}{" "}
       {src.url ? (
         <button type="button" className="underline-offset-2 hover:text-text hover:underline" onClick={() => void call("shell:open", src.url)}>
           {src.name}
@@ -287,9 +291,6 @@ const drafts = new Map<number, { text?: string; times?: number[] }>();
 const draft = (id: number) => drafts.get(id) ?? {};
 const keepDraft = (id: number, patch: { text?: string; times?: number[] }) => drafts.set(id, { ...draft(id), ...patch });
 
-// a tap comes a little after the voice: the line is put this much earlier
-const TAP_LEAD = 0.15;
-
 /**
  * Timing one's own words by tapping: the song plays from the start and Space (or the button) marks where each line
  * begins; Backspace takes the last mark back and goes a few seconds back. The result is the words in LRC form.
@@ -301,6 +302,9 @@ function TapSync({ trackId, lines, onCancel, onDone }: { trackId: number; lines:
   const [started, setStarted] = useState(times.length > 0);
   useEffect(() => void keepDraft(trackId, { times }), [trackId, times]);
   const box = useRef<HTMLOListElement>(null);
+  const surface = useRef<HTMLDivElement>(null);
+  const still = useReducedMotion();
+  useEffect(() => surface.current?.focus({ preventScroll: true }), []);
   const tappedAt = useRef(0); // set only on the pointer path; used to swallow a leaked click from the same tap
   const done = times.length >= lines.length;
 
@@ -312,45 +316,60 @@ function TapSync({ trackId, lines, onCancel, onDone }: { trackId: number; lines:
   }, []);
   // starting over drops every mark, so it asks first when there is something to lose
   const restart = useCallback(async () => {
-    if (times.length > 0 && !(await ask(t.tapRestartConfirm, t.tapRestart))) return;
-    start();
+    const confirmed = times.length === 0 || await ask(t.tapRestartConfirm, t.tapRestart);
+    surface.current?.focus({ preventScroll: true });
+    if (confirmed) start();
   }, [times.length, t, start]);
   const tap = useCallback(() => {
     if (!started) return start();
     // never before the line above: the lines keep their order
-    setTimes((x) => (x.length >= lines.length ? x : [...x, Math.max(0, x[x.length - 1] ?? 0, currentTime() - TAP_LEAD)]));
+    setTimes((x) => addTapMark(x, currentTime(), lines.length));
   }, [started, lines, start]);
   const undo = useCallback(() => {
     // seek first, outside setState: an updater may run during another component's render, and seek() updates the player
-    const last = times[times.length - 1];
-    if (last !== undefined) player.seek(Math.max(0, times[times.length - 2] ?? 0, last - 3));
+    const position = undoTapPosition(times);
+    if (position !== null) player.seek(position);
     setTimes(times.slice(0, -1));
   }, [times]);
 
-  // the window's own keys (Space pauses) wait while tapping
+  const cancel = useCallback(() => {
+    // Flush before leaving too: the last mark must survive even an immediate Escape.
+    keepDraft(trackId, { times });
+    if (times.length) useUi.getState().showToast(t.tapDraftKept);
+    onCancel();
+  }, [trackId, times, t.tapDraftKept, onCancel]);
+
+  // In the timing area Space marks a line, not pause. A focused button still works natively;
+  // a dialog above the editor owns Enter/Escape before either the editor or fullscreen.
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      const k = e.code === "Space" || e.code === "Enter" ? "tap" : e.code === "Backspace" ? "undo" : e.code === "Escape" ? "cancel" : null;
-      if (!k) return;
+      const action = tapSyncAction(e.code, {
+        blocked: e.defaultPrevented || e.isComposing || !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]'),
+        modified: e.altKey || e.ctrlKey || e.metaKey,
+        repeat: e.repeat,
+        editable: !!(e.target as HTMLElement | null)?.closest?.('input, textarea, select, [contenteditable="true"]'),
+        nativeControl: !!(e.target as HTMLElement | null)?.closest?.('button, a[href], input, textarea, select, [contenteditable="true"], [role="button"]'),
+      });
+      if (!action) return;
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (e.repeat) return;
-      if (k === "tap") tap();
-      else if (k === "undo") undo();
-      else onCancel();
+      if (action === "tap") tap();
+      else if (action === "undo") undo();
+      else if (action === "cancel") cancel();
     };
     window.addEventListener("keydown", onKey, true);
     return () => window.removeEventListener("keydown", onKey, true);
-  }, [tap, undo, onCancel]);
+  }, [tap, undo, cancel]);
 
   useEffect(() => {
     const row = box.current?.children[Math.min(times.length, lines.length - 1)] as HTMLElement | undefined;
-    row?.scrollIntoView({ block: "center", behavior: "smooth" });
-  }, [times.length, lines.length]);
+    row?.scrollIntoView({ block: "center", behavior: still ? "instant" : "smooth" });
+  }, [times.length, lines.length, still]);
 
   return (
-    <div className="mt-4" data-keys-own>
-      <p className="font-type text-xs text-muted">{t.tapSyncHint}</p>
+    <div ref={surface} tabIndex={-1} role="group" aria-label={t.tapSync} className="mt-4" data-keys-own data-tap-sync>
+      <p className="text-sm text-text">{t.tapSyncHint}</p>
+      <p className="mt-2 text-sm text-muted">{t.tapDraftLifetime}</p>
       <ol ref={box} className="mt-3 max-h-[42vh] space-y-0.5 overflow-y-auto rounded-md bg-white/[0.03] p-2">
         {lines.map((l, i) => (
           <li key={i} className={`flex gap-3 rounded px-2 py-1 text-sm ${i === times.length && started ? "bg-white/[0.08] font-semibold text-text" : i < times.length ? "text-muted" : "text-text/70"}`}>
@@ -359,13 +378,17 @@ function TapSync({ trackId, lines, onCancel, onDone }: { trackId: number; lines:
           </li>
         ))}
       </ol>
+      <div className="mt-3 rounded-md border border-[var(--s-line2)] bg-white/[0.04] p-3 text-sm leading-relaxed text-text">
+        <p>{t.tapKeysHint}</p>
+        <button type="button" className="mt-2 underline underline-offset-2" onClick={() => useUi.getState().setHotkeysOpen(true)}>{t.hotkeysTitle}</button>
+      </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
-        <span className="mr-auto font-type text-xs text-muted">{done ? t.tapDone(lines.length) : started ? t.tapProgress(times.length + 1, lines.length) : ""}</span>
-        <button type="button" onClick={onCancel} className="s-btn">
+        <span role="status" aria-live="polite" className="mr-auto font-type text-xs text-muted">{done ? t.tapDone(lines.length) : started ? t.tapProgress(times.length + 1, lines.length) : ""}</span>
+        <button type="button" onClick={cancel} className="s-btn">
           {t.cancel}
         </button>
         {started && (
-          <button type="button" disabled={!times.length} onClick={undo} className="s-btn">
+          <button type="button" disabled={!times.length} onClick={undo} title={`${t.tapUndo} (Backspace)`} className="s-btn">
             {t.tapUndo}
           </button>
         )}
@@ -391,6 +414,7 @@ function TapSync({ trackId, lines, onCancel, onDone }: { trackId: number; lines:
               if (Date.now() - tappedAt.current < 500) return;
               tap();
             }}
+            title={`${started ? t.tap : t.tapStart} (Space / Enter)`}
             className="s-btn pri min-w-24"
           >
             {started ? t.tap : t.tapStart}
@@ -446,6 +470,11 @@ function OwnWords({ track, onDone }: { track: Track; onDone: () => void }) {
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [tapping, setTapping] = useState(false);
+  const tapButton = useRef<HTMLButtonElement>(null);
+  const endTapping = () => {
+    setTapping(false);
+    requestAnimationFrame(() => tapButton.current?.focus());
+  };
   const profile = useSocial((s) => s.status?.profile ?? null);
   // while the words are being written or timed, the track stays (it doesn't move on to the next one at its end)
   useEffect(() => (open || tapping ? holdTrack() : undefined), [open, tapping]);
@@ -472,7 +501,7 @@ function OwnWords({ track, onDone }: { track: Track; onDone: () => void }) {
       <TapSync
         trackId={track.id}
         lines={linesOf(text)}
-        onCancel={() => setTapping(false)}
+        onCancel={endTapping}
         onDone={(lrc) => {
           setText(lrc);
           setTapping(false);
@@ -489,6 +518,7 @@ function OwnWords({ track, onDone }: { track: Track; onDone: () => void }) {
   return (
     <div className="mt-4" data-keys-own>
       <p className="font-type text-xs text-muted">{t.lyricsOwnHint}</p>
+      {!!draft(track.id).times?.length && <p className="mt-2 text-sm text-text">{t.tapDraftKept}</p>}
       <label className="field sketch sketch-thin paper-fill mt-2 flex rounded-md">
         <textarea
           autoFocus={!mine}
@@ -503,7 +533,7 @@ function OwnWords({ track, onDone }: { track: Track; onDone: () => void }) {
       {failed && <p className="mt-2 text-sm text-muted">{t.lyricsOffline}</p>}
       {mine && !!current?.synced?.length && profile && <SuggestLyrics track={track} name={profile.name || profile.code} />}
       <div className="mt-2 flex flex-wrap items-center justify-end gap-2">
-        <button type="button" disabled={busy || linesOf(text).length < 2} onClick={() => setTapping(true)} className="s-btn mr-auto" title={t.tapSyncTitle}>
+        <button ref={tapButton} type="button" disabled={busy || linesOf(text).length < 2} onClick={() => setTapping(true)} className="s-btn mr-auto" title={t.tapSyncTitle}>
           {t.tapSync}
         </button>
         {mine && (
@@ -525,82 +555,117 @@ export function ManualSearch({ track, onDone }: { track: Track; onDone: () => vo
   const client = useQueryClient();
   const [text, setText] = useState(`${track.artist} ${track.title}`.replace(/[([{].*?[)\]}]/g, " ").replace(/\s+/g, " ").trim());
   const [hits, setHits] = useState<LyricsHit[] | null>(null);
+  const [selected, setSelected] = useState<LyricsHit | null>(null);
+  const current = useLyrics(track).data;
   const [busy, setBusy] = useState(false);
+  const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
-  // the answer to a search that is no longer the newest is dropped, not shown
   const seq = useRef(0);
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+  const cancel = () => { mounted.current = false; ++seq.current; onDone(); };
 
   const search = async (e?: FormEvent) => {
     e?.preventDefault();
     const query = text.trim();
-    if (!query) return;
+    if (!query || saving) return;
     const id = ++seq.current;
     setBusy(true);
     setFailed(false);
+    setSelected(null);
     setHits(null);
     try {
       const found = await call("lyrics:search", query);
-      if (seq.current === id) setHits(found);
+      if (mounted.current && seq.current === id) setHits(found);
     } catch {
-      if (seq.current === id) setFailed(true);
+      if (mounted.current && seq.current === id) setFailed(true);
     } finally {
-      if (seq.current === id) setBusy(false);
+      if (mounted.current && seq.current === id) setBusy(false);
     }
   };
 
-  const pick = async (h: LyricsHit) => {
-    setBusy(true);
+  const pick = async () => {
+    if (!selected || saving) return;
+    const h = selected;
+    let rollbackAttempted = false;
+    setSaving(true);
+    setFailed(false);
     try {
-      client.setQueryData(key(track.id), await call("lyrics:pick", track.id, h.id));
+      const result = await confirmLyricsChoice(
+        () => call("lyrics:pick", track.id, h.id),
+        () => mounted.current,
+        () => { rollbackAttempted = true; return call("lyrics:undoPick", track.id, h.id); },
+      );
+      if (!result.accepted) return;
+      client.setQueryData(key(track.id), result.lyrics);
+      useUi.getState().showToast(t.lyricsReplaced, {
+        label: t.restore,
+        onClick: () => {
+          void call("lyrics:undoPick", track.id, h.id).then((previous) => {
+            client.setQueryData(key(track.id), previous);
+            useUi.getState().showToast(t.lyricsRestored);
+          }).catch(() => useUi.getState().showToast(t.lyricsUndoFailed));
+        },
+      });
       onDone();
     } catch {
-      setFailed(true);
+      if (mounted.current) setFailed(true);
+      else if (rollbackAttempted) useUi.getState().showToast(t.lyricsUndoFailed);
     } finally {
-      setBusy(false);
+      if (mounted.current) setSaving(false);
     }
   };
 
   return (
-    <div className="px-4 pb-6">
-      <form onSubmit={search} className="flex gap-2" data-keys-own>
+    <div className="px-4 pb-6" onKeyDown={(e) => {
+      if (e.key === "Escape" && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        if (!e.repeat) cancel();
+      }
+    }}>
+      <p className="mb-3 text-sm text-text">{t.lyricsTrackDuration}: <b className="tabular-nums">{duration(track.durationMs)}</b></p>
+      <form onSubmit={search} className="flex flex-wrap gap-2" data-keys-own>
         <label className="field sketch sketch-thin paper-fill flex min-w-0 flex-1 rounded-md">
-          <input value={text} onChange={(e) => setText(e.target.value)} aria-label={t.lyricsSearch} placeholder={t.lyricsSearchHint} className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-text placeholder:text-muted/70" />
+          <input autoFocus value={text} onChange={(e) => setText(e.target.value)} aria-label={t.lyricsSearch} placeholder={t.lyricsSearchHint} className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-text placeholder:text-muted/70" />
         </label>
-        {/* not disabled while busy: Enter implicitly submits a form through its default button, and disabling it
-            while a search is in flight made a second, quicker search impossible — the seq guard drops stale answers,
-            so let the newest one in */}
-        <button type="submit" aria-busy={busy} className={`rounded-md px-2 text-muted hover:text-text ${busy ? "opacity-60" : ""}`} aria-label={t.lyricsSearch}>
+        <button type="submit" disabled={saving} aria-busy={busy} className="s-btn" aria-label={t.lyricsSearch}>
           <Icon name="search" size={18} />
         </button>
+        <button type="button" onClick={cancel} className="s-btn">{t.cancel}</button>
       </form>
-      {failed && (
-        <p role="status" className="mt-3 text-sm text-muted">
-          {t.lyricsOffline}
-        </p>
-      )}
-      {hits?.length === 0 && (
-        <p role="status" className="mt-3 text-sm text-muted">
-          {t.nothingFound}
-        </p>
-      )}
+      {busy && <p role="status" className="mt-3 rounded-md border border-[var(--accent)] p-3 text-sm text-text">{t.lyricsSearching}</p>}
+      {failed && <div role="status" className="mt-3 text-sm text-text"><p>{t.lyricsOffline}</p><button type="button" className="s-btn mt-2" onClick={() => void (selected ? pick() : search())}>{t.tryAgain}</button></div>}
+      {hits?.length === 0 && <p role="status" className="mt-3 text-sm text-text">{t.nothingFound} · {t.lyricsRefine}</p>}
       <ul className="mt-2">
         {hits?.map((h) => (
           <li key={h.id}>
-            <button type="button" disabled={busy} onClick={() => void pick(h)} className="flex w-full items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-[var(--row-hover)] disabled:opacity-60">
+            <button type="button" disabled={saving} aria-pressed={selected?.id === h.id} onClick={() => { setSelected(h); setFailed(false); }} className={`flex w-full items-center gap-2 rounded-md border px-2 py-2 text-left hover:bg-[var(--row-hover)] disabled:opacity-60 ${selected?.id === h.id ? "border-[var(--accent)] bg-[var(--row-hover)]" : "border-transparent"}`}>
               <span className="min-w-0 flex-1">
                 <span className="block truncate text-sm text-text">{h.title}</span>
-                <span className="block truncate text-xs text-muted">
-                  {h.artist}
-                  {h.album && ` · ${h.album}`}
-                </span>
+                <span className="block truncate text-xs text-muted">{h.artist}{h.album && ` · ${h.album}`}</span>
+                {lyricsDurationMismatch(track.durationMs, h.durationMs) && <span className="block text-xs text-text">⚠ {t.lyricsDurationWarning}</span>}
               </span>
               {h.synced && <span className="rounded-sm border border-glow/50 px-1 font-type text-[0.6rem] text-glow">{t.lyricsSyncedBadge}</span>}
               <span className="font-type text-xs tabular-nums text-muted">{duration(h.durationMs)}</span>
             </button>
+            {selected?.id === h.id && <section aria-label={t.lyricsPreview} className="my-2 rounded-md border border-[var(--s-line2)] bg-[var(--bg-2)] p-3 text-text">
+              <h3 className="mb-2 text-sm font-semibold">{t.lyricsPreview}</h3>
+              <p className="whitespace-pre-line text-sm leading-relaxed">{h.preview || t.lyricsPreviewUnavailable}</p>
+              {current && <details className="mt-3 text-sm"><summary className="cursor-pointer underline underline-offset-2">{t.lyricsCurrentPreview}</summary><p className="mt-2 whitespace-pre-line">{lyricsPreview(current.plain, current.synced?.map((line) => line.text).join("\n") ?? null) || t.lyricsPreviewUnavailable}</p></details>}
+              <p className="my-3 text-xs text-muted">{t.lyricsKeepUntilConfirm}</p>
+              <div className="flex flex-wrap gap-2">
+                <button type="button" disabled={saving} aria-busy={saving} className="s-btn pri" onClick={() => void pick()}>{saving ? t.loadingMore : t.lyricsUse}</button>
+                <button type="button" onClick={cancel} className="s-btn">{t.cancel}</button>
+              </div>
+            </section>}
           </li>
         ))}
       </ul>
-      <OwnWords track={track} onDone={onDone} />
+      {!saving && <OwnWords track={track} onDone={onDone} />}
     </div>
   );
 }
@@ -608,6 +673,11 @@ export function ManualSearch({ track, onDone }: { track: Track; onDone: () => vo
 function Body({ track }: { track: Track }) {
   const t = useT();
   const [searching, setSearching] = useState(false);
+  const searchAction = useRef<HTMLButtonElement>(null);
+  const endSearch = () => {
+    setSearching(false);
+    requestAnimationFrame(() => searchAction.current?.focus());
+  };
   const q = useShownLyrics(track);
   const l = q.data;
 
@@ -615,14 +685,14 @@ function Body({ track }: { track: Track }) {
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="flex items-center justify-between gap-2 px-4 pb-2">
         <p className="min-w-0 truncate font-type text-xs text-muted">{l ? t.lyricsFrom(l.artist, l.title) : track.title}</p>
-        {!q.isPending && (
-          <button type="button" onClick={() => setSearching((s) => !s)} className="shrink-0 font-type text-xs text-muted underline-offset-2 hover:text-text hover:underline">
-            {searching ? t.cancel : l ? t.lyricsWrong : t.lyricsSearch}
+        {!q.isPending && !searching && (
+          <button ref={searchAction} type="button" onClick={() => setSearching(true)} className="s-btn shrink-0">
+            {l ? t.lyricsWrong : t.lyricsSearch}
           </button>
         )}
       </div>
       {searching ? (
-        <ManualSearch track={track} onDone={() => setSearching(false)} />
+        <ManualSearch track={track} onDone={endSearch} />
       ) : q.isPending ? (
         <p className="px-4 font-type text-sm text-muted">{t.loadingMore}</p>
       ) : q.isError ? (
@@ -662,7 +732,7 @@ export default function LyricsPanel() {
           initial={{ x: shift, opacity: 0 }}
           animate={{ x: 0, opacity: 1, transition: enter() }}
           exit={{ x: shift, opacity: 0, transition: exit() }}
-          onKeyDown={(e) => e.key === "Escape" && close()}
+          onKeyDown={(e) => { if (e.key === "Escape" && !e.defaultPrevented) { e.stopPropagation(); close(); } }}
           className="panel absolute bottom-0 right-0 top-0 z-40 flex w-[380px] flex-col shadow-[-8px_0_24px_rgba(0,0,0,0.45)]"
         >
           <MarkerEdge side="left" seed="d" />

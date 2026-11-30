@@ -45,6 +45,8 @@ interface UiStore {
   noteSkipped(track: Track): void;
   clearSkipped(): void;
   /** a short message at the bottom ("Link copied") */
+  pauseToast: () => void;
+  resumeToast: () => void;
   toast: { id: number; text: string; action?: { label: string; onClick: () => void } } | null;
   showToast(text: string, action?: { label: string; onClick: () => void }): void;
   dismissToast(): void;
@@ -170,7 +172,12 @@ export const useUi = create<UiStore>((set, get) => ({
   showToast: (text, action) => {
     window.clearTimeout(toastTimer);
     set({ toast: { id: Date.now(), text, action } });
-    toastTimer = window.setTimeout(() => set({ toast: null }), action ? 5000 : 2200);
+    toastTimer = window.setTimeout(() => set({ toast: null }), action ? 15000 : 2200);
+  },
+  pauseToast: () => window.clearTimeout(toastTimer),
+  resumeToast: () => {
+    window.clearTimeout(toastTimer);
+    toastTimer = window.setTimeout(() => set({ toast: null }), 15000);
   },
   dismissToast: () => {
     window.clearTimeout(toastTimer);

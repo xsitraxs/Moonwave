@@ -19,11 +19,9 @@
   font-weight: 600;
   letter-spacing: -0.02em;
   line-height: 1.22;
-  /* readable on any cover or backdrop: a tight dark base shadow plus a wide soft one behind it */
-  color: rgba(255, 255, 255, 0.34);
-  text-shadow:
-    0 1px 3px rgba(0, 0, 0, 0.75),
-    0 2px 22px rgba(0, 0, 0, 0.5);
+  /* The lyrics stage provides a dark scrim; avoid heavy halos around the words. */
+  color: rgba(255, 255, 255, 0.82);
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   transform-origin: left center;
   transition:
     color var(--motion-slow-move),
@@ -36,22 +34,24 @@
   transition-duration: var(--motion-fast);
 }
 .np-line.near {
-  filter: blur(0.5px);
+  filter: none;
 }
 .np-line.far {
-  filter: blur(1.4px);
-  color: rgba(255, 255, 255, 0.22);
-}
-.np-line:hover {
   filter: none;
-  color: rgba(255, 255, 255, 0.65);
+  color: rgba(255, 255, 255, 0.72);
+}
+.np-line:hover,
+.np-line:focus-visible {
+  filter: none;
+  color: #fff;
 }
 /* the line being sung: a hair larger, its words fill from the left as they are sung (--k is set per word, 0%..100%) */
 .np-line.on {
+  font-weight: 700;
   transform: scale(1.02);
 }
 .np-line.on .w {
-  background-image: linear-gradient(90deg, #f6f6f8 var(--k, 0%), rgba(255, 255, 255, 0.34) var(--k, 0%));
+  background-image: linear-gradient(90deg, #f6f6f8 var(--k, 0%), rgba(255, 255, 255, 0.86) var(--k, 0%));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -81,12 +81,12 @@
 }
 
 /* studio: the full screen player covers the whole window, title bar too (it has its own) */
-.s-shell > :not(.now-playing) {
+.s-shell > :not(.now-playing):not(.toast-host) {
   transition:
     opacity var(--motion-exit),
     visibility 0s linear 0s;
 }
-.s-shell.full-open > :not(.now-playing) {
+.s-shell.full-open > :not(.now-playing):not(.toast-host) {
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
@@ -113,5 +113,23 @@
   font-style: italic;
 }
 .np-line.on .w.bg {
-  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.92) var(--k, 0%), rgba(255, 255, 255, 0.34) var(--k, 0%));
+  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.92) var(--k, 0%), rgba(255, 255, 255, 0.86) var(--k, 0%));
+}
+
+/* Local scrim keeps light, dark and saturated artwork from washing out the words. */
+.lyrics-stage {
+  isolation: isolate;
+  padding: 0 1rem;
+}
+.lyrics-stage::before {
+  content: "";
+  position: absolute;
+  inset: 0 -1rem;
+  z-index: -1;
+  pointer-events: none;
+  border-radius: 1.5rem;
+  background: linear-gradient(to bottom, transparent, rgba(5, 7, 12, .78) 18%, rgba(5, 7, 12, .78) 82%, transparent);
+}
+.lyrics-actions, .lyrics-search-surface {
+  background: rgba(5, 7, 12, .92);
 }

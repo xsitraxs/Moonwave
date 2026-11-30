@@ -204,7 +204,7 @@ export default function PlayerBar() {
         {rooms && <IconButton icon="users" label={t.listenTogether} on={inRoom} aria-pressed={inRoom} onClick={() => (inRoom ? !queueOpen && toggleQueue() : useRoomSheet.setState({ open: true }))} />}
         <Volume />
         <IconButton icon="lyrics" label={t.lyrics} on={lyricsOpen} aria-pressed={lyricsOpen} onClick={toggleLyrics} />
-        <IconButton icon="queue" label={t.queue} on={queueOpen} aria-pressed={queueOpen} onClick={toggleQueue} />
+        <IconButton icon="playNext" label={t.queue} on={queueOpen} aria-pressed={queueOpen} onClick={toggleQueue} />
         <IconButton icon="expand" label={t.fullPlayer} onClick={openFull} disabled={!track} />
       </div>
     </footer>

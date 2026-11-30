@@ -1,3 +1,4 @@
+import { restoreQueueTail } from "@/state/queue";
 import { Fragment, useState, type KeyboardEvent } from "react";
 import type { Playlist, QueueSource, Track } from "@shared/types";
 import { artwork } from "@shared/types";
@@ -88,12 +89,12 @@ function Item({ track, index, alt, dragging, over, drag }: { track: Track; index
       className={`s-qi group relative cursor-default ${djSuggested ? "s-qi-auto" : ""} ${dragging ? "opacity-40" : ""}`}
     >
       {over && <span aria-hidden="true" className="absolute inset-x-2 -top-px h-0.5 rounded bg-[var(--accent)]" />}
-      <span aria-hidden="true" className="-ml-1 mr-0.5 hidden shrink-0 cursor-grab text-[var(--s-dim)] opacity-60 group-hover:inline-flex">
+      <span aria-hidden="true" className="-ml-1 mr-0.5 hidden shrink-0 cursor-grab text-[var(--s-dim)] opacity-60 group-hover:inline-flex group-focus-within:inline-flex">
         <Icon name="grip" size={12} />
       </span>
       <button type="button" tabIndex={-1} aria-label={`${t.play}: ${track.title}`} onClick={() => player.jumpTo(index)} className="relative shrink-0 overflow-hidden rounded-[4px]">
         <Cover url={track.artworkUrl} size={28} />
-        <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
+        <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
           <Icon name="play" size={11} />
         </span>
       </button>
@@ -105,7 +106,7 @@ function Item({ track, index, alt, dragging, over, drag }: { track: Track; index
         <span className="s block">{track.artist}</span>
         {djSuggested && <DjWhyLine trackId={track.id} className="text-[11px] text-[var(--s-dim)]" />}
       </span>
-      <span className="d group-hover:hidden">{duration(track.durationMs)}</span>
+      <span className="d group-hover:hidden group-focus-within:hidden">{duration(track.durationMs)}</span>
       <button type="button" aria-label={`${t.remove}: ${track.title}`} title={t.remove} onClick={() => (djSuggested ? dj.dismiss(track.id) : player.removeAt(index))} className="ml-auto hidden h-6 w-6 place-items-center rounded-md text-[var(--s-dim)] hover:text-text group-focus-within:grid group-hover:grid">
         <Icon name="close" size={12} />
       </button>
@@ -200,7 +201,7 @@ function History() {
           <button type="button" onClick={() => player.playFrom(history, i, { kind: "static" })} className="s-qi group">
             <span className="relative shrink-0 overflow-hidden rounded-[4px]">
               <Cover url={track.artworkUrl} size={28} />
-              <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100">
+              <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/50 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100">
                 <Icon name="play" size={11} />
               </span>
             </span>
@@ -274,7 +275,7 @@ export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
   const autopilot = useSettings((s) => s.prefs.autopilot);
   const setPref = useSettings((s) => s.setPref);
   const djActive = useDj((s) => s.active);
-  const hasUpcoming = usePlayer((s) => s.queue.length > s.index + 1);
+  const hasUpcoming = usePlayer((s) => s.queue.length > s.index + 1 || s.pending.length > 0);
   const toast = useUi((s) => s.showToast);
   const clearWithUndo = () => {
     const { queue, index, pending, source, autoFrom } = usePlayer.getState();
@@ -286,10 +287,11 @@ export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
       label: t.restore,
       onClick: () => {
         usePlayer.setState((s) => {
-          if (s.queue[s.index]?.id !== currentId) return s;
+          const restored = restoreQueueTail(s.queue, s.index, currentId, upcoming);
+          if (!restored) return s;
           return {
-            queue: [...s.queue.slice(0, s.index + 1), ...upcoming],
-            pending,
+            queue: restored,
+            pending: [...pending, ...s.pending],
             source,
             autoFrom,
           };
@@ -324,21 +326,22 @@ export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
       </div>
       {tab === "next" && hasUpcoming && (
         <div className="mx-1 -mt-1 mb-2 flex items-center gap-3">
-          <button type="button" onClick={clearWithUndo} className="text-[12px] text-[var(--s-dim)] hover:text-text">
-            {t.clearQueue}
-          </button>
           <button type="button" onClick={() => void saveQueue()} title={t.saveQueueHint} className="text-[12px] text-[var(--s-dim)] hover:text-text">
             {t.saveQueue}
           </button>
+          <button type="button" onClick={clearWithUndo} className="ml-auto rounded-md border border-current px-2 py-1 text-[12px] text-blood hover:bg-blood/10">
+            {t.clearQueue}
+          </button>
         </div>
       )}
+      {tab === "next" && <p className="mx-1 mb-3 text-[11px] leading-relaxed text-muted">{t.queueKeysHint}</p>}
       {tab === "next" && <DjStrip />}
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">{tab === "next" ? <QueueList showCurrent={showCurrent} /> : <History />}</div>
       <button type="button" role="switch" aria-checked={autopilot} onClick={() => setPref("autopilot", !autopilot)} className="s-row mt-2 w-full text-left">
         <Icon name="radio" size={17} className="text-muted" />
         <span>
           <span className="t block">{t.autopilot}</span>
-          <span className="s block">{djActive && autopilot ? t.djAutopilotHeld : t.autopilotShort}</span>
+          <span className="s block">{djActive && autopilot ? t.djAutopilotHeld : t.autopilotHint}</span>
         </span>
         <span className={`s-sw ${autopilot ? "on" : ""}`} />
       </button>

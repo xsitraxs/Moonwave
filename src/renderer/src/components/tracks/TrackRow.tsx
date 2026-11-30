@@ -1,7 +1,8 @@
-import { memo, type KeyboardEvent } from "react";
+import { memo, useId, type KeyboardEvent } from "react";
 import { artwork, isLocalTrack, type Track } from "@shared/types";
 import { useT } from "@/i18n";
 import { duration } from "@/lib/format";
+import { availabilityState } from "@/lib/availability";
 import { call } from "@/lib/sky";
 import { toggleLike, useCanLike, useLiked } from "@/state/likes";
 import { useNav } from "@/state/nav";
@@ -9,6 +10,7 @@ import { player, useSubs } from "@/state/player";
 import { useSettings } from "@/state/settings";
 import { useUi } from "@/state/ui";
 import Icon from "../ui/Icon";
+import AvailabilityBadge from "./AvailabilityBadge";
 
 export const ROW_HEIGHT = 56;
 
@@ -37,6 +39,7 @@ interface Props {
  */
 function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
   const t = useT();
+  const hintId = useId();
   const go = useNav((s) => s.go);
   const openMenu = useUi((s) => s.openMenu);
   const canLike = useCanLike();
@@ -50,17 +53,17 @@ function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
   const unplayable = (track.playability === "blocked" || track.playability === "drm") && (!subOn || sub?.state === "none");
   const badge = track.playability === "ok" ? null : alt ? t.alt : unplayable ? t.soundcloudOnly : t[track.playability];
   const preview = track.playability === "preview";
-  const hint = unplayable
-    ? t.unplayable
-    : alt
-      ? t.altHint(alt.user.username)
-      : preview && (!subOn || (sub?.state === "none" && !sub.failed))
-        ? t.previewOnly
-        : subOn
-          ? preview
-            ? t.willSubstitutePreview
-            : t.willSubstitute
-          : undefined;
+  const meaning = preview ? t.previewMeaning : track.playability === "drm" ? t.drmMeaning : "";
+  const state = availabilityState({ alternate: !!alt, substitute: subOn, unplayable, preview, none: sub?.state === "none", failed: !!sub?.failed });
+  const detail = {
+    alternate: alt ? t.altHint(alt.user.username) : "",
+    off: t.replacementOff,
+    unavailable: t.unplayable,
+    previewOnly: t.previewOnly,
+    replacePreview: t.willSubstitutePreview,
+    replaceProtected: t.willSubstitute,
+  }[state];
+  const hint = [meaning, detail].filter(Boolean).join(" ");
 
   const onKey = (e: KeyboardEvent<HTMLDivElement>) => {
     if (e.target !== e.currentTarget) return;
@@ -80,7 +83,8 @@ function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
       aria-rowindex={index + 1}
       aria-current={current || undefined}
       aria-disabled={unplayable || undefined}
-      title={hint}
+      title={badge ? hint : undefined}
+      aria-describedby={badge ? hintId : undefined}
       onDoubleClick={() => onPlay(index)}
       onContextMenu={(e) => {
         e.preventDefault();
@@ -133,7 +137,7 @@ function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
           <button type="button" tabIndex={-1} className="truncate hover:text-text hover:underline" onClick={() => go({ name: "profile", userId: track.user.id })}>
             {track.artist}
           </button>
-          {badge && <span className={`shrink-0 rounded-sm border border-current px-1 font-type text-[0.65rem] uppercase leading-4 ${alt ? "text-text" : ""}`}>{badge}</span>}
+          {badge && <AvailabilityBadge id={hintId} label={badge} hint={hint} alternate={!!alt} />}
         </div>
       </div>
       <div className="flex items-center gap-0.5 opacity-0 transition-opacity motion-color group-focus-within:opacity-100 group-hover:opacity-100">

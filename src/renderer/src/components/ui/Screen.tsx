@@ -13,7 +13,7 @@ const ScrollContext = createContext<HTMLDivElement | null | undefined>(undefined
  * (and per `part`, e.g. a profile's tab) and restored when you come back — retried for a moment while the content
  * is still growing to that height, and given up as soon as you scroll yourself.
  */
-export function Screen({ children, label, part = "" }: { children: ReactNode; label: string; part?: string }) {
+export function Screen({ children, label, part = "", extraBottomSpace = false }: { children: ReactNode; label: string; part?: string; extraBottomSpace?: boolean }) {
   const [el, setEl] = useState<HTMLDivElement | null>(null);
 
   useEffect(() => {
@@ -56,7 +56,7 @@ export function Screen({ children, label, part = "" }: { children: ReactNode; la
 
   return (
     <ScrollContext.Provider value={el}>
-      <div ref={setEl} role="region" aria-label={label} className="h-full overflow-y-auto overflow-x-hidden px-8 pb-10 pt-6" style={{ scrollbarGutter: "stable" }}>
+      <div ref={setEl} role="region" aria-label={label} className={`h-full overflow-y-auto overflow-x-hidden px-8 pt-6 ${extraBottomSpace ? "pb-24" : "pb-10"}`} style={{ scrollbarGutter: "stable" }}>
         {children}
       </div>
     </ScrollContext.Provider>

@@ -248,6 +248,8 @@ export interface LyricsHit {
   album: string;
   durationMs: number;
   synced: boolean;
+  /** A few lines already returned by search; no per-result requests. */
+  preview?: string;
 }
 
 /** A track from another service's playlist, or a line of text, to look for on SoundCloud. */
