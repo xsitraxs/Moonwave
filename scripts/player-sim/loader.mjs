@@ -6,10 +6,11 @@ import { fileURLToPath, pathToFileURL } from "node:url";
 
 const SRC = fileURLToPath(new URL("../../src/", import.meta.url));
 const STUBS = fileURLToPath(new URL("./stubs/", import.meta.url));
-const stubs = { "@/lib/sky": "sky.mjs", "@/lib/activity": "activity.mjs", "@/lib/hidden": "hidden.mjs", "@/api/queries": "queries.mjs", "hls.js/light": "hls.mjs" };
+const stubs = { "@/lib/sky": "sky.mjs", "@/state/settings": "settings.mjs", "@/lib/activity": "activity.mjs", "@/lib/hidden": "hidden.mjs", "@/api/queries": "queries.mjs", "hls.js/light": "hls.mjs" };
 const local = (p) => [p, `${p}.ts`, `${p}/index.ts`].find((c) => existsSync(c) && !c.endsWith("/")) ?? null;
 
 export async function resolve(spec, ctx, next) {
+  if (spec === "./activity" && ctx.parentURL?.endsWith("/lib/reactive.ts")) spec = "@/lib/activity";
   if (stubs[spec]) return { url: pathToFileURL(STUBS + stubs[spec]).href, shortCircuit: true };
   // the player's settings and UI stores pull in the whole app; the player only reads a few fields of them
   if (ctx.parentURL?.includes("/state/") && (spec === "./settings" || spec === "./ui")) return { url: pathToFileURL(`${STUBS}${spec.slice(2)}.mjs`).href, shortCircuit: true };

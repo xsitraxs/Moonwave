@@ -18,7 +18,6 @@ import {
   chainLostAction,
   teardownIsCurrent,
   contextEventAction,
-  wantedGraph,
   type AudioHealth,
 } from "./audioHealth.ts";
 
@@ -117,7 +116,7 @@ test("report: a healthy tract on the element's own output is one plain line", ()
   assert.match(text, /audio: playing, stream hls; output system default/);
   assert.match(text, /Web Audio chain off \(decks play straight to the speakers\)/);
   // nothing about Web Audio silencing anything: there is no chain
-  assert.doesNotMatch(text, /a dead context silences it/);
+  assert.doesNotMatch(text, /output chain can silence/);
 });
 
 test("report: a chosen device that failed to be used is named", () => {
@@ -133,14 +132,14 @@ test("report: a chosen device that failed to be used is named", () => {
 
 test("report: with the sound going through Web Audio, the trap is spelled out", () => {
   const lines = audioReportLines({
-    health: health({ context: "suspended", graph: "reactive", element: "playing" }),
+    health: health({ context: "suspended", graph: "eq", element: "playing" }),
     crashes: noCrashes,
     runtime,
     webAudioInUse: true,
   });
   const text = lines.join("\n");
-  assert.match(text, /Web Audio chain reactive, context suspended/);
-  assert.match(text, /a dead context silences it while <audio> still reports playing/);
+  assert.match(text, /Web Audio chain eq, context suspended/);
+  assert.match(text, /output chain can silence routed decks if its context fails while <audio> still reports playing/);
 });
 
 test("report: muted is printed as muted, not as a volume that happens to be silent", () => {
@@ -323,17 +322,6 @@ test("route: a muted deck (or one at volume 0) is never judged silent — the pe
   assert.equal(routeIsSilent({ running: true, level: 0, progressedSeconds: 30, audible: true }), true);
 });
 
-// ---- who asks for the chain (the equalizer without the sky is the case the silence hid in) -----------------------
-
-test("wantedGraph: the equalizer alone asks for the chain — the sky is not required to carry the sound", () => {
-  const only = wantedGraph(true, false);
-  assert.deepEqual([...only], ["eq"]);
-  // both, in whatever order the user switched them
-  assert.deepEqual([...wantedGraph(true, true)].sort(), ["eq", "reactive"]);
-  assert.deepEqual([...wantedGraph(false, true)], ["reactive"]);
-  assert.deepEqual([...wantedGraph(false, false)], []);
-});
-
 // ---- a context's word about itself, and whether it is still the context we own ------------------------------------
 
 test("context events: a late 'closed' from the old context is ignored — the replacement it tore down is not", () => {
@@ -362,16 +350,16 @@ test("context events: the current context, closed — detach now, recovery is a 
 test("route: EQ on and the sky off still builds the chain, so the route check has something to measure", () => {
   // the chain is wanted by the equalizer alone; this is what makes the analyser — and therefore routeIsSilent's
   // input — available without any visualizer running
-  assert.equal(graphAction({ wanted: wantedGraph(true, false).size, hasChain: false, stranded: false, canRoute: true }), "build");
-  assert.equal(graphAction({ wanted: wantedGraph(true, false).size, hasChain: true, stranded: true, canRoute: true }), "keep");
+  assert.equal(graphAction({ wanted: 1, hasChain: false, stranded: false, canRoute: true }), "build");
+  assert.equal(graphAction({ wanted: 1, hasChain: true, stranded: true, canRoute: true }), "keep");
   // and a route that stops carrying while the deck plays on is caught by the level, not by a missing analyser
   assert.equal(routeIsSilent({ running: true, level: 0, progressedSeconds: 5 }), true);
 });
 
 test("route: after fresh elements are made the graph may take them again — recovery is not one-way", () => {
   // elements were replaced (restartDecks): nothing is stranded, something still wants the chain → build, then keep
-  assert.equal(graphAction({ wanted: wantedGraph(true, false).size, hasChain: false, stranded: false, canRoute: true }), "build");
-  assert.equal(graphAction({ wanted: wantedGraph(true, false).size, hasChain: true, stranded: false, canRoute: true }), "keep");
+  assert.equal(graphAction({ wanted: 1, hasChain: false, stranded: false, canRoute: true }), "build");
+  assert.equal(graphAction({ wanted: 1, hasChain: true, stranded: false, canRoute: true }), "keep");
   // a chain that carries is not flagged as silent even with the position advancing
   assert.equal(routeIsSilent({ running: true, level: 140, progressedSeconds: 9 }), false);
 });

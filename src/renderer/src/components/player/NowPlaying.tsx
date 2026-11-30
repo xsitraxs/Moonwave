@@ -248,11 +248,6 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
   );
 });
 
-/** the line being sung lights a hair early, so the words are ready when the voice arrives */
-const WORDS_LEAD = 0.2;
-/** with a source's own word times, only a small lead bolted onto the one above */
-const WORD_LEAD = 0.15;
-
 /**
  * Synced words, big: the line being sung lights up word by word (timed by word length — the words come with line
  * times only), the lines around it soften with distance. It follows the song unless you scrolled in the last 4 s; a
@@ -264,7 +259,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
   const still = useReducedMotion() ?? false;
   const box = useRef<HTMLDivElement>(null);
   const userScroll = useRef(0);
-  const [at, setAt] = useState(() => lineIndexAt(lines, currentTime() + WORDS_LEAD));
+  const [at, setAt] = useState(() => lineIndexAt(lines, currentTime()));
   // the lit line and the "scrolled away" hint as refs too: the paint loop runs on every frame and must not schedule
   // a React update when nothing changed
   const atRef = useRef(at);
@@ -293,7 +288,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
   };
 
   const paint = () => {
-    const now = currentTime() + WORDS_LEAD;
+    const now = currentTime();
     const cur = lineIndexAt(lines, now);
     markAt(cur);
     if (cur >= 0 && Date.now() - userScroll.current >= 4000) markAway(false);
@@ -316,7 +311,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     const timed = lines[cur]!.words;
     // the source's own word times when it has them (a small lead only), else shared out by word length
     let k = timed?.length
-      ? timed.map((w) => wordProgress(w.t, w.end, now - WORD_LEAD))
+      ? timed.map((w) => wordProgress(w.t, w.end, now))
       : sweep(words[cur]!, lines[cur]!.t, lines[cur + 1]?.t ?? lines[cur]!.t + 5, now);
     // reduced motion: words light up whole, not in a continuous wipe
     if (still) k = k.map((v) => (v >= 0.5 ? 1 : 0));

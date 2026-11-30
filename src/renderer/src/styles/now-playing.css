@@ -13,7 +13,8 @@
 .np-line {
   display: block;
   width: 100%;
-  padding: 9px 0;
+  padding: 9px 12px;
+  border-radius: 8px;
   text-align: left;
   font-size: clamp(22px, 2.3vw, 34px);
   font-weight: 600;
@@ -22,12 +23,10 @@
   /* The lyrics stage provides a dark scrim; avoid heavy halos around the words. */
   color: rgba(255, 255, 255, 0.82);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transform-origin: left center;
   transition:
     color var(--motion-slow-move),
     filter var(--motion-slow-move),
-    opacity var(--motion-slow-move),
-    transform var(--motion-slow-move);
+    opacity var(--motion-slow-move);
 }
 /* fast rap: lines change in a blink, not with a 240 ms fade */
 .np-lines.fast .np-line {
@@ -45,13 +44,23 @@
   filter: none;
   color: #fff;
 }
-/* the line being sung: a hair larger, its words fill from the left as they are sung (--k is set per word, 0%..100%) */
-.np-line.on {
+/* The row stays marked from its timestamp to the next one, independently of the word sweep. */
+.np-line[aria-current="true"],
+.lyrics-panel-line[aria-current="true"] {
+  background-color: rgb(255 255 255 / 0.13);
+  box-shadow: inset 3px 0 var(--glow, #fff);
+  color: #fff;
   font-weight: 700;
-  transform: scale(1.02);
+}
+@media (forced-colors: active) {
+  .np-line[aria-current="true"],
+  .lyrics-panel-line[aria-current="true"] {
+    outline: 2px solid Highlight;
+    outline-offset: -2px;
+  }
 }
 .np-line.on .w {
-  background-image: linear-gradient(90deg, #f6f6f8 var(--k, 0%), rgba(255, 255, 255, 0.86) var(--k, 0%));
+  background-image: linear-gradient(90deg, #f6f6f8 var(--k, 0%), rgba(255, 255, 255, 0.8) var(--k, 0%));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -113,7 +122,7 @@
   font-style: italic;
 }
 .np-line.on .w.bg {
-  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.92) var(--k, 0%), rgba(255, 255, 255, 0.86) var(--k, 0%));
+  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.92) var(--k, 0%), rgba(255, 255, 255, 0.8) var(--k, 0%));
 }
 
 /* Local scrim keeps light, dark and saturated artwork from washing out the words. */
