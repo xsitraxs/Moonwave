@@ -50,7 +50,7 @@ function Cover({ url, size }: { url: string | null; size: number }) {
   );
 }
 
-function Item({ track, index, alt, dragging, over, drag }: { track: Track; index: number; alt: boolean; dragging: boolean; over: boolean; drag: { start: () => void; over: () => void; drop: () => void; end: () => void } }) {
+function Item({ track, index, alt, dragging, over, below, drag }: { track: Track; index: number; alt: boolean; dragging: boolean; over: boolean; below: boolean; drag: { start: () => void; over: () => void; drop: () => void; end: () => void } }) {
   const t = useT();
   const djSuggested = useDj((s) => s.reasons[track.id] !== undefined);
   const onKey = (e: KeyboardEvent) => {
@@ -88,7 +88,7 @@ function Item({ track, index, alt, dragging, over, drag }: { track: Track; index
       onKeyDown={onKey}
       className={`s-qi group relative cursor-default ${djSuggested ? "s-qi-auto" : ""} ${dragging ? "opacity-40" : ""}`}
     >
-      {over && <span aria-hidden="true" className="absolute inset-x-2 -top-px h-0.5 rounded bg-[var(--accent)]" />}
+      {over && <span aria-hidden="true" className={`absolute inset-x-2 ${below ? "-bottom-px" : "-top-px"} h-0.5 rounded bg-[var(--accent)]`} />}
       <span aria-hidden="true" className="-ml-1 mr-0.5 hidden shrink-0 cursor-grab text-[var(--s-dim)] opacity-60 group-hover:inline-flex group-focus-within:inline-flex">
         <Icon name="grip" size={12} />
       </span>
@@ -156,12 +156,14 @@ export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}
               <Fragment key={`${track.id}-${qi}`}>
                 {qi === djHead && <div className="s-lbl mx-1.5 mb-1 mt-3">{t.djSuggestions}</div>}
                 {qi === autoFrom && <div className="s-lbl mx-1.5 mb-1 mt-3">{t.autopilotHeading}</div>}
+                {/* move() takes the final index: dragged down, the item lands under the hovered row, so its gap line sits there too */}
                 <Item
                   track={track}
                   index={qi}
                   alt={substitute && track.playability !== "ok"}
                   dragging={drag === qi}
                   over={over === qi && drag !== null && drag !== qi}
+                  below={drag !== null && drag < qi}
                   drag={{
                     start: () => setDrag(qi),
                     over: () => setOver(qi),
