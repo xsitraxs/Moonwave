@@ -57,6 +57,52 @@ test("a seek made while the stream URL is on its way is where playback starts", 
   assert.equal(el.currentTime, 75, "the seek was lost and the track started from 0:00");
 });
 
+test("a pause while the stream URL is still loading keeps the track from starting when it arrives", async () => {
+  // heard: pressed pause while the first track was still loading; a moment later it started playing on its own
+  let release;
+  handlers["data:stream"] = (id) => new Promise((r) => (release = () => r(stream(id))));
+  player.playFrom([T(1)], 0, { kind: "static" });
+  await flush();
+  assert.equal(usePlayer.getState().status, "loading");
+  player.toggle();
+  assert.equal(usePlayer.getState().status, "paused", "the pause did not reach the player while the URL was on its way");
+  release();
+  await flush();
+  const el = playing();
+  assert.ok(el, "the stream never attached");
+  assert.equal(el.paused, true, "the track started playing although it had been paused");
+  assert.equal(usePlayer.getState().status, "paused");
+  player.toggle();
+  await flush();
+  assert.equal(playing().paused, false, "play after the pause must start the track");
+  assert.equal(usePlayer.getState().status, "playing");
+});
+
+test("a pause while a substitute upload is searched for keeps the substitute from starting", async () => {
+  // heard: paused right when the app went looking for another upload of a protected track; the substitute began anyway
+  const { useSettings } = await import("./stubs/settings.mjs");
+  const prefs = useSettings.getState().prefs;
+  useSettings.setState({ prefs: { ...prefs, substitute: true } });
+  let release;
+  handlers["data:alternatives"] = () => new Promise((r) => (release = () => r([T(77)])));
+  try {
+    player.playFrom([T(2, { playability: "drm" })], 0, { kind: "static" });
+    await flush();
+    assert.equal(usePlayer.getState().status, "loading");
+    player.toggle();
+    assert.equal(usePlayer.getState().status, "paused", "the pause did not reach the player while the search was out");
+    release();
+    await flush();
+    const el = playing();
+    assert.ok(el, "the substitute never attached");
+    assert.match(el.src, /\/77\//);
+    assert.equal(el.paused, true, "the substitute started playing although it had been paused");
+    assert.equal(usePlayer.getState().status, "paused");
+  } finally {
+    useSettings.setState({ prefs });
+  }
+});
+
 test("a long mix refreshes its URL more than once, 30 s apart; one failing again at once is an error", async () => {
   const realNow = performance.now.bind(performance);
   let shift = 0;
@@ -210,6 +256,137 @@ test("giving up after repeated audio-service crashes pauses the element (no infi
   }
 });
 
+
+test("a manual pick right after a failed track survives the auto-skip that was armed for the failure", async () => {
+  // heard: one track failed and the app moved on by itself; the track I picked a moment later was skipped too
+  const pending = new Map();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  let nextTimer = 1;
+  // the auto-skip arms a 1200 ms timer; capture those (they must be cancelled) and keep every short timer real
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 600) {
+      const id = nextTimer++;
+      pending.set(id, { fn, ms, args });
+      return id;
+    }
+    return realSetTimeout(fn, ms, ...args);
+  };
+  globalThis.clearTimeout = (id) => {
+    if (pending.delete(id)) return;
+    return realClearTimeout(id);
+  };
+  try {
+    handlers["data:stream"] = (id) => (id === 1 ? Promise.reject({ code: "unavailable" }) : stream(id));
+    const streamsBefore = streamsOf(2);
+    player.playFrom([T(1), T(2), T(3)], 0, { kind: "static" });
+    await flush();
+    assert.equal(usePlayer.getState().status, "error");
+    assert.equal(pending.size, 1, "the failed track armed its auto-skip");
+    player.jumpTo(2);
+    await flush();
+    playing().meta(200);
+    assert.equal(pending.size, 0, "the auto-skip must not outlive the manual pick it would undo");
+    const s = usePlayer.getState();
+    assert.equal(s.queue[s.index].id, 3, "the picked track stays the current one");
+    assert.equal(streamsOf(2), streamsBefore, "the skipped-over track must not be fetched by the stale timer");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    handlers["data:stream"] = stream;
+  }
+});
+
+test("Retry after giving up with the equalizer on starts the track again instead of hanging on loading", async () => {
+  // heard: the audio service died a few times, Retry was pressed — and the player sat on loading forever
+  const realNow = performance.now.bind(performance);
+  let shift = 0;
+  performance.now = () => realNow() + shift;
+  const originalContext = globalThis.AudioContext;
+  const contexts = [];
+  const node = () => ({ connect: (next) => next, disconnect: () => undefined });
+  globalThis.AudioContext = class {
+    state = "running";
+    destination = node();
+    #handlers = [];
+    constructor() {
+      contexts.push(this);
+    }
+    addEventListener(event, fn) {
+      if (event === "statechange") this.#handlers.push(fn);
+    }
+    #statechange() {
+      for (const fn of this.#handlers) fn();
+    }
+    createGain() {
+      return { ...node(), gain: { value: 1 } };
+    }
+    createBiquadFilter() {
+      return { ...node(), type: "", frequency: { value: 0 }, Q: { value: 0 }, gain: { value: 0 } };
+    }
+    createMediaElementSource() {
+      return node();
+    }
+    createAnalyser() {
+      return { ...node(), fftSize: 0, smoothingTimeConstant: 0, frequencyBinCount: 512, getByteFrequencyData: (data) => data.fill(255) };
+    }
+    async resume() {
+      this.state = "running";
+      this.#statechange();
+    }
+    async suspend() {
+      this.state = "suspended";
+      this.#statechange();
+    }
+    async close() {
+      this.state = "closed";
+      this.#statechange();
+    }
+    async setSinkId() {}
+  };
+  try {
+    // the chain is only built where an element may be routed at all, and only while the equalizer wants it
+    engine.setGraphicsStatus({ gpuCompositing: "enabled" });
+    engine.setEq({ enabled: true, gains: [] });
+    player.playFrom([T(1)], 0, { kind: "static" });
+    await flush();
+    playing().meta(200);
+    playing().tick(42);
+    assert.equal(playing().paused, false);
+    assert.ok(contexts.length >= 1, "the equalizer should have built the chain");
+
+    // two automatic rebuilds within the budget reload the stream; the third crash gives up and suspends the context
+    await engine.recoverSound("the audio service died, 1×");
+    await flush();
+    playing().meta(200);
+    await engine.recoverSound("the audio service died, 2×");
+    await flush();
+    playing().meta(200);
+    await engine.recoverSound("the audio service died, 3×");
+    await flush();
+
+    assert.equal(usePlayer.getState().status, "error");
+    assert.equal(playing().paused, true, "give-up must pause the deck");
+    assert.equal(contexts.at(-1).state, "suspended", "give-up must suspend the context");
+
+    // pressing Retry resets the budget: a suspended context with paused decks needs the tract rebuilt, not a resume
+    player.retry();
+    await flush(5);
+    const el = playing();
+    el.meta(200);
+    assert.equal(el.paused, false, "Retry must start the track again after give-up");
+    assert.notEqual(usePlayer.getState().status, "error");
+    assert.equal(el.currentTime, 42, "Retry must keep the playback position");
+  } finally {
+    if (originalContext) globalThis.AudioContext = originalContext;
+    else delete globalThis.AudioContext;
+    engine.setEq({ enabled: false, gains: [] });
+    engine.setGraphicsStatus(null);
+    shift += 120_000;
+    engine.recoveryBudget();
+    performance.now = realNow;
+  }
+});
 
 test("the sound-reactive background observes the first track without taking over its output", async () => {
   const contexts = [];

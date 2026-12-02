@@ -1,19 +1,23 @@
 import { lyricsEscape } from "@shared/lyricsChoice";
+import { useQuery } from "@tanstack/react-query";
+import { hasLyricsWords, lyricsPhase } from "@shared/lyricsState";
 import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion } from "framer-motion";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react";
-import { artwork, isLocalTrack, type Lyrics, type Track } from "@shared/types";
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { artwork, isLocalTrack, type Lyrics, type Playlist, type Track } from "@shared/types";
 import { analyser, currentTime } from "@/audio/engine";
 import { DjVotes, DjWhyLine } from "@/components/dj/bits";
 import { useT } from "@/i18n";
 import { enter, exit, slowMove } from "@/lib/motion";
+import { REST_AFTER_MS, restingDelay } from "@/lib/resting";
 import { accentRgbNow } from "@/lib/look";
 import { usePlayingLoop } from "@/lib/playingLoop";
 import { duration } from "@/lib/format";
 import { getActivity, subscribeActivity } from "@/lib/activity";
 import { fastLines, lineIndexAt, sweep, wordProgress } from "@/lib/lyricsTiming";
 import { player, useCurrentTrack, usePlayer, usePosition, useStreamTrack } from "@/state/player";
-import { useNav } from "@/state/nav";
+import { useNav, type Route } from "@/state/nav";
 import { useRoom } from "@/state/room";
+import { useDj } from "@/state/dj";
 import { useSettings } from "@/state/settings";
 import { useSocial } from "@/state/social";
 import { useUi, type FullTab } from "@/state/ui";
@@ -21,13 +25,16 @@ import RoomPanel from "../room/RoomPanel";
 import { ReviewBar } from "../settings/LyricsReview";
 import { Avatar } from "../social/bits";
 import { IconButton } from "../ui/Buttons";
-import Icon from "../ui/Icon";
+import Icon, { type IconName } from "../ui/Icon";
 import { WindowButtons } from "../chrome/TitleBar";
 import { QueuePanel, useSourceLabel } from "../studio/Queue";
+import PlaylistCover from "../playlists/PlaylistCover";
 import { outlinePoint, spectrum } from "./CoverRing";
-import { LyricsSource, ManualSearch, useShownLyrics } from "./LyricsPanel";
+import { LyricsEmptyState, LyricsSource, ManualSearch, useShownLyrics } from "./LyricsPanel";
 import { BottomSpectrum, SpectrumPopover } from "./Spectrum";
 import { AddToPlaylistButton, LikeButton, PlayButton } from "./PlayerBar";
+import { queryClient } from "@/api/queries";
+import { call } from "@/lib/sky";
 import Waveform from "./Waveform";
 
 const BANDS = 48;
@@ -71,17 +78,22 @@ const Halo = memo(function Halo({ track, size }: { track: Track; size: number })
       g.fillStyle = bloom;
       g.fillRect(0, 0, cv.width, cv.height);
       if (!rays) return;
-      const n = Math.round(size * (look.style === "bars" ? 0.32 : 0.55));
+      // Fewer rays than before: a calm crown, not a barcode. The wider corner radius spreads them over the rounded
+      // part of the outline instead of fanning out from a tight 8 px corner, and the rounded caps + tip fade keep the
+      // ends soft. The cover stays the subject.
+      const n = Math.round(size * (look.style === "bars" ? 0.21 : 0.3));
       g.lineWidth = (look.style === "bars" ? 3.4 : 1.6) * s;
-      g.lineCap = look.style === "bars" ? "round" : "butt";
+      g.lineCap = "round";
+      const corner = (size * 0.16 + gap) * s;
       for (let i = 0; i < n; i++) {
         const m = Math.abs((((i / n) * 2 + 1) % 2) - 1);
         const v = lv[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.85))]!;
-        const [px, py, nx, ny] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, (8 + gap) * s);
+        const [px, py, nx, ny] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, corner);
         const len = Math.min(reach, 3 + v * v * reach * 0.9) * s;
-        const color = look.color === "white" ? `rgba(255,255,255,${0.2 + v * 0.7})` : v > 0.55 ? `rgba(${accent}, ${0.55 + v * 0.35})` : `rgba(255,255,255,${0.14 + v * 0.4})`;
+        const rgb = look.color === "white" || v <= 0.55 ? "255,255,255" : accent;
+        const alpha = look.color === "white" ? 0.2 + v * 0.7 : v > 0.55 ? 0.55 + v * 0.35 : 0.14 + v * 0.4;
         if (look.style === "dots") {
-          g.fillStyle = color;
+          g.fillStyle = `rgba(${rgb},${alpha})`;
           const d = 2.6 * s;
           for (let k = 0; k * d * 1.7 <= len; k++) {
             g.beginPath();
@@ -90,7 +102,11 @@ const Halo = memo(function Halo({ track, size }: { track: Track; size: number })
           }
           continue;
         }
-        g.strokeStyle = color;
+        const fade = g.createLinearGradient(px, py, px + nx * len, py + ny * len);
+        fade.addColorStop(0, `rgba(${rgb},${alpha})`);
+        fade.addColorStop(0.6, `rgba(${rgb},${alpha * 0.8})`);
+        fade.addColorStop(1, `rgba(${rgb},0)`);
+        g.strokeStyle = fade;
         g.beginPath();
         g.moveTo(px, py);
         g.lineTo(px + nx * len, py + ny * len);
@@ -108,7 +124,7 @@ const Halo = memo(function Halo({ track, size }: { track: Track; size: number })
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
       <canvas ref={canvas} width={box * 2} height={box * 2} aria-hidden="true" className="pointer-events-none absolute" style={{ width: box, height: box, left: -pad, top: -pad }} />
-      <div className="np-cover relative h-full w-full overflow-hidden rounded-lg bg-[var(--paper)] shadow-[0_30px_70px_rgba(0,0,0,0.55)]">
+      <div className="np-cover relative h-full w-full overflow-hidden rounded-lg bg-[var(--paper)] shadow-[0_30px_70px_rgba(0,0,0,0.55)] ring-1 ring-inset ring-white/10">
         {track.artworkUrl && <img src={artwork(track.artworkUrl, "t500x500") ?? undefined} alt="" className="h-full w-full object-cover" draggable={false} />}
       </div>
     </div>
@@ -120,15 +136,22 @@ const Elapsed = memo(function Elapsed() {
   return <span className="font-type text-xs tabular-nums text-muted">{duration(position * 1000)}</span>;
 });
 
-/** Studio, full screen: the volume under the transport. */
+/** Studio, full screen: a compact volume under the transport, with the value beside it while it is used. */
 const FullVolume = memo(function FullVolume({ width }: { width: number }) {
   const t = useT();
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const shown = muted ? 0 : volume;
+  const label = muted ? t.unmute : t.mute;
   return (
-    <div className="group/volume relative mt-3 flex items-center gap-2.5" style={{ width }}>
-      <button type="button" onClick={player.toggleMute} aria-label={muted ? t.unmute : t.mute} title={muted ? t.unmute : t.mute} className="grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted hover:text-text">
+    <div className="group/volume mt-3 flex items-center justify-center gap-2" style={{ width }}>
+      <button
+        type="button"
+        onClick={player.toggleMute}
+        aria-label={label}
+        data-tip={label}
+        className="s-tip grid h-7 w-7 shrink-0 place-items-center rounded-md text-muted hover:text-text"
+      >
         <Icon name={muted || volume === 0 ? "mute" : "volume"} size={16} />
       </button>
       <input
@@ -141,33 +164,99 @@ const FullVolume = memo(function FullVolume({ width }: { width: number }) {
         aria-valuetext={`${Math.round(shown * 100)}%`}
         onChange={(e) => player.setVolume(Number(e.target.value))}
         onWheel={(e) => player.setVolume(volume + (e.deltaY < 0 ? 0.05 : -0.05))}
-        className="s-vol !w-auto flex-1"
+        className="s-vol s-vol-full !w-auto min-w-0 flex-1"
         style={{ "--fill": `${shown * 100}%` } as CSSProperties}
       />
-      <output aria-hidden="true" className="pointer-events-none absolute -top-5 right-0 rounded bg-black/80 px-2 text-xs tabular-nums text-white opacity-0 group-focus-within/volume:opacity-100 group-active/volume:opacity-100">{Math.round(shown * 100)}%</output>
+      <output
+        aria-hidden="true"
+        className="w-9 shrink-0 text-right text-[11px] tabular-nums text-muted opacity-0 transition-opacity group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 group-active/volume:opacity-100"
+      >
+        {Math.round(shown * 100)}%
+      </output>
     </div>
   );
 });
+
+/** A transport button with the same tooltip and active-dot language as the studio player bar. */
+function StageButton({
+  icon,
+  label,
+  on = false,
+  pressed,
+  onClick,
+  disabled = false,
+  size = 20,
+  className = "",
+}: {
+  icon: IconName;
+  label: string;
+  on?: boolean;
+  pressed?: boolean;
+  onClick: () => void;
+  disabled?: boolean;
+  size?: number;
+  className?: string;
+}) {
+  return (
+    <button
+      type="button"
+      aria-label={label}
+      data-tip={label}
+      aria-pressed={pressed}
+      disabled={disabled}
+      onClick={onClick}
+      className={`s-tip relative grid shrink-0 place-items-center rounded-full transition-colors motion-color disabled:opacity-35 ${on ? "text-[var(--accent)]" : "text-muted hover:text-text"} ${className}`}
+    >
+      <Icon name={icon} size={size} />
+      {on && <span aria-hidden="true" className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[var(--accent)]" />}
+    </button>
+  );
+}
 
 function StudioPlay() {
   const t = useT();
   const status = usePlayer((s) => s.status);
   const active = status === "playing" || status === "loading";
+  const label = active ? t.pause : t.play;
   return (
-    <button type="button" onClick={player.toggle} aria-label={active ? t.pause : t.play} title={active ? t.pause : t.play} className="s-pp h-[52px] w-[52px]">
+    <button type="button" onClick={player.toggle} aria-label={label} data-tip={label} className="s-pp s-tip h-[52px] w-[52px]">
       <Icon name={active ? "pause" : "play"} size={22} />
     </button>
   );
 }
+
+/** The duration at the right of the timeline; a click switches to what is left, like the player bar's Remaining. */
+const Remaining = memo(function Remaining({ totalS }: { totalS: number }) {
+  const t = useT();
+  const [showRemaining, setShowRemaining] = useState(false);
+  const position = usePosition((s) => (showRemaining ? s.position : 0));
+  const remaining = Math.max(0, totalS - position);
+  const label = showRemaining ? `-${duration(remaining * 1000)}` : duration(totalS * 1000);
+  const tip = showRemaining ? t.showTotal : t.showRemaining;
+  return (
+    <button
+      type="button"
+      onClick={() => setShowRemaining((v) => !v)}
+      aria-label={tip}
+      data-tip={tip}
+      className="s-tip font-type text-xs tabular-nums text-muted transition-colors motion-color hover:text-text"
+    >
+      {label}
+    </button>
+  );
+});
 
 /** Cover, title, waveform and transport, sized to the space they have. */
 const Stage = memo(function Stage({ track, sound, studio = false }: { track: Track; sound: Track | null; studio?: boolean }) {
   const t = useT();
   const go = useNav((s) => s.go);
   const close = useUi((s) => s.closeFull);
+  const openMenu = useUi((s) => s.openMenu);
   const repeat = usePlayer((s) => s.repeat);
   const shuffle = usePlayer((s) => s.shuffle);
   const durationS = usePlayer((s) => s.duration);
+  const inRoom = useRoom((s) => !!s.room);
+  const roomMember = useRoom((s) => !!s.room && s.room.host !== s.me);
   const canSend = useSocial((s) => !!s.status?.profile);
   const openSend = useSocial((s) => s.openSend);
   // Spectrum → White / Accent colours the waveform and the ♥ here too
@@ -179,8 +268,8 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
     const el = box.current!;
     const fit = () => {
       const { width, height } = el.getBoundingClientRect();
-      // the halo needs ~0.22 of the cover on each side; title, waveform and buttons ~252 px under it
-      setSize(Math.round(Math.max(150, Math.min(studio ? 390 : 340, (height - (studio ? 252 : 214)) / 1.48, width / 1.52))));
+      // the halo needs ~0.3 of the cover below it; title, waveform and buttons ~278 px under it
+      setSize(Math.round(Math.max(150, Math.min(studio ? 390 : 340, (height - (studio ? 278 : 214)) / (studio ? 1.6 : 1.48), width / 1.52))));
     };
     fit();
     const ro = new ResizeObserver(fit);
@@ -190,10 +279,18 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
 
   const repeatLabel = repeat === "off" ? t.repeatOff : repeat === "all" ? t.repeatAll : t.repeatOne;
   const width = Math.max(300, Math.min(studio ? 480 : 440, size + 90));
+  const totalS = durationS || track.durationMs / 1000;
+  const volumeWidth = Math.round(Math.min(220, Math.max(180, width * 0.46)));
 
   return (
     <div ref={box} className="flex h-full min-h-0 w-full min-w-0 flex-col items-center justify-center">
-      <div className="relative" style={{ margin: `${Math.round(size * 0.22)}px 0` }}>
+      <div
+        className="relative"
+        style={{
+          marginTop: Math.round(size * (studio ? 0.24 : 0.22)),
+          marginBottom: Math.round(size * (studio ? 0.36 : 0.22)),
+        }}
+      >
         {studio && (
           <div
             aria-hidden="true"
@@ -203,11 +300,19 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
         )}
         <Halo track={track} size={size} />
       </div>
-      <div className="np-ui flex items-end gap-3" style={{ width }}>
+      <div className="np-ui flex items-center gap-3" style={{ width }}>
         <div className="min-w-0 flex-1">
-          <p className={`np-title truncate font-semibold leading-tight text-text ${studio ? "text-[22px] tracking-[-0.015em]" : "text-[1.45rem]"}`} title={track.title}>
+          <button
+            type="button"
+            onClick={() => {
+              close();
+              go({ name: "track", id: track.id });
+            }}
+            className={`np-title block max-w-full truncate text-left font-semibold leading-tight text-text hover:underline ${studio ? "text-[22px] tracking-[-0.015em]" : "text-[1.45rem]"}`}
+            title={track.title}
+          >
             {track.title}
-          </p>
+          </button>
           <button
             type="button"
             onClick={() => {
@@ -223,25 +328,52 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
         {canSend && !studio && !isLocalTrack(track.id) && <IconButton icon="send" label={t.sendToFriends} onClick={() => openSend(track)} />}
         <LikeButton track={track} white={white} />
         <AddToPlaylistButton track={track} />
+        <IconButton
+          icon="more"
+          label={t.moreActions}
+          onClick={(e) => {
+            const r = e.currentTarget.getBoundingClientRect();
+            openMenu(r.right, r.bottom + 4, track);
+          }}
+        />
         <DjVotes trackId={track.id} />
       </div>
       <div className="np-ui mt-3" style={{ width }}>
-        {sound ? <Waveform key={sound.id} track={sound} height={34} white={white} /> : <div className="h-[34px]" />}
-        <div className="mt-1 flex justify-between">
+        {sound ? <Waveform key={sound.id} track={sound} height={34} big={studio} white={white} /> : <div className="h-[34px]" />}
+        <div className="mt-1 flex items-center justify-between">
           <Elapsed />
-          <span className="font-type text-xs tabular-nums text-muted">{duration((durationS || 0) * 1000)}</span>
+          {studio ? <Remaining totalS={totalS} /> : <span className="font-type text-xs tabular-nums text-muted">{duration((durationS || 0) * 1000)}</span>}
         </div>
       </div>
-      <div className="np-ui mt-2 flex items-center justify-between" style={{ width }}>
-        <IconButton icon="shuffle" label={t.shuffle} on={shuffle} aria-pressed={shuffle} onClick={player.toggleShuffle} />
-        <IconButton icon="prev" label={t.previous} onClick={player.prev} />
-        {studio ? <StudioPlay /> : <PlayButton />}
-        <IconButton icon="next" label={t.next} onClick={player.next} />
-        <IconButton icon={repeat === "one" ? "repeatOne" : "repeat"} label={repeatLabel} on={repeat !== "off"} onClick={player.cycleRepeat} />
-      </div>
+      {studio ? (
+        <div className="np-ui mt-2 flex items-center justify-center gap-2" style={{ width }}>
+          <StageButton icon="shuffle" label={t.shuffle} on={shuffle && !inRoom} pressed={shuffle && !inRoom} onClick={player.toggleShuffle} disabled={inRoom} size={18} className="h-8 w-8" />
+          <StageButton icon="prev" label={t.previous} onClick={player.prev} disabled={roomMember} size={22} className="-mr-1 h-10 w-10 !text-text" />
+          <StudioPlay />
+          <StageButton icon="next" label={t.next} onClick={player.next} disabled={roomMember} size={22} className="-ml-1 h-10 w-10 !text-text" />
+          <StageButton
+            icon={repeat === "one" ? "repeatOne" : "repeat"}
+            label={repeatLabel}
+            on={repeat !== "off" && !inRoom}
+            pressed={repeat !== "off" && !inRoom}
+            onClick={player.cycleRepeat}
+            disabled={inRoom}
+            size={18}
+            className="h-8 w-8"
+          />
+        </div>
+      ) : (
+        <div className="np-ui mt-2 flex items-center justify-between" style={{ width }}>
+          <IconButton icon="shuffle" label={t.shuffle} on={shuffle && !inRoom} aria-pressed={shuffle} onClick={player.toggleShuffle} disabled={inRoom} />
+          <IconButton icon="prev" label={t.previous} onClick={player.prev} disabled={roomMember} />
+          <PlayButton />
+          <IconButton icon="next" label={t.next} onClick={player.next} disabled={roomMember} />
+          <IconButton icon={repeat === "one" ? "repeatOne" : "repeat"} label={repeatLabel} on={repeat !== "off" && !inRoom} onClick={player.cycleRepeat} disabled={inRoom} />
+        </div>
+      )}
       {studio && (
         <div className="np-ui">
-          <FullVolume width={width} />
+          <FullVolume width={volumeWidth} />
         </div>
       )}
     </div>
@@ -466,25 +598,40 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
   );
 });
 
-/** The right side: synced words, plain words (until they are synced, when Auto-sync is on), or nothing. */
-const Words = memo(function Words({ track }: { track: Track }) {
-  const t = useT();
+/** The right side: synced words, plain words (until they are synced, when Auto-sync is on), or its empty state. */
+const Words = memo(function Words({
+  track,
+  onSearch,
+  onOwn,
+  searchRef,
+}: {
+  track: Track;
+  onSearch: () => void;
+  onOwn: () => void;
+  searchRef?: Ref<HTMLButtonElement>;
+}) {
   const q = useShownLyrics(track);
   const l = q.data;
-  if (q.isPending) return <LyricsSkeleton />;
-  if (l?.synced?.length) return <SweepLines key={l.aligned ? "aligned" : "source"} lines={l.synced} />;
-  if (l?.plain)
+  const phase = lyricsPhase(l, q.isPending, q.isError);
+  if (phase === "loading") return <LyricsSkeleton />;
+  if (phase === "ready") {
+    if (l?.synced?.length) return <SweepLines key={l.aligned ? "aligned" : "source"} lines={l.synced} />;
     return (
       <div className="np-lines h-full overflow-y-auto pr-10" data-keys-own>
-        <p className="whitespace-pre-line py-[18vh] text-[1.35rem] font-medium leading-relaxed text-white/90">{l.plain}</p>
+        <p className="whitespace-pre-line py-[18vh] text-[1.35rem] font-medium leading-relaxed text-white/90">{l?.plain}</p>
       </div>
     );
-  return <div className="flex h-full min-h-40 items-center justify-center px-6 text-center text-lg text-white/90" role="status">{q.isError ? t.lyricsOffline : l?.instrumental ? t.lyricsInstrumental : t.lyricsNone}</div>;
+  }
+  return (
+    <LyricsEmptyState
+      phase={phase}
+      onSearch={onSearch}
+      onOwn={onOwn}
+      onRetry={phase === "error" ? () => void q.refetch() : undefined}
+      searchRef={searchRef}
+    />
+  );
 });
-
-function hasWords(l: Lyrics | null | undefined) {
-  return !!(l?.synced?.length || l?.plain);
-}
 
 const TABS: { id: FullTab; icon: "lyrics" | "playNext" | "wave" }[] = [
   { id: "lyrics", icon: "lyrics" },
@@ -546,7 +693,7 @@ function StudioBody({ track, sound, right, scale, bottom, children }: { track: T
         {right && (
           <motion.div
             key="right"
-            className="flex min-h-0 min-w-0 flex-1 justify-center pt-2"
+            className="flex min-h-0 min-w-0 flex-1 justify-end pt-2"
             initial={{ opacity: 0 }}
             animate={{ opacity: 1, transition: enter() }}
             exit={{ opacity: 0, transition: exit() }}
@@ -571,20 +718,71 @@ function LyricsSkeleton() {
   );
 }
 
+type PlayingFrom = {
+  label: string;
+  icon: IconName;
+  route: Route;
+  playlist: Pick<Playlist, "id" | "title" | "artworkUrl" | "trackCount"> | null;
+};
+
+/** The "Playing from …" chip: where a click goes and the mark that belongs to that source. */
+function usePlayingFrom(): PlayingFrom | null {
+  const t = useT();
+  const source = usePlayer((s) => s.source);
+  const sourceLabel = useSourceLabel();
+  const djActive = useDj((s) => s.active);
+  // A playlist is the one source with its own face. Keep the chip live even when playback started from a list that
+  // did not put the playlist itself in the query cache (a track row, a search result, a shared link).
+  const playlistId = source.kind === "playlist" ? source.playlistId : null;
+  const playlistQ = useQuery({
+    queryKey: ["playlist", playlistId ?? ""],
+    queryFn: () => call("data:playlist", playlistId!),
+    enabled: !!playlistId,
+    staleTime: Infinity,
+  });
+  if (source.kind === "static") {
+    return djActive ? { label: t.dj, icon: "dj", route: { name: "dj" }, playlist: null } : null;
+  }
+  if (!sourceLabel) return null;
+  switch (source.kind) {
+    case "likes":
+      return {
+        label: sourceLabel,
+        icon: "heart",
+        route: source.userId === "me" ? { name: "likes" } : { name: "profile", userId: source.userId },
+        playlist: null,
+      };
+    case "playlist": {
+      const playlist =
+        playlistQ.data ??
+        queryClient.getQueryData<Playlist>(["playlist", source.playlistId]) ??
+        useSettings.getState().pinnedPlaylists.find((p) => p.id === source.playlistId) ??
+        null;
+      return { label: playlist?.title ?? sourceLabel, icon: "playlists", route: { name: "playlist", id: source.playlistId }, playlist };
+    }
+    case "feed":
+      return { label: sourceLabel, icon: "feed", route: { name: "feed" }, playlist: null };
+    case "search":
+      return { label: sourceLabel, icon: "search", route: { name: "search" }, playlist: null };
+    case "userTracks":
+      return { label: sourceLabel, icon: "user", route: { name: "profile", userId: source.userId }, playlist: null };
+  }
+}
+
 /**
- * Resting (Settings → Appearance → Let the player rest): true after a few seconds without the mouse or keys, false at
- * the first move. Only while `on`.
+ * Resting (Settings → Appearance → Let the player rest): true after `delay` without the mouse or keys, false at the
+ * first move. Only while `on`; the lyrics/queue never pass a delay, so reading and searching never fades the controls.
  */
-function useResting(on: boolean) {
+function useResting(on: boolean, delay: number) {
   const [resting, setResting] = useState(false);
   useEffect(() => {
     if (!on) return;
     const rest = () => setResting(true);
-    let timer = window.setTimeout(rest, 3000);
+    let timer = window.setTimeout(rest, delay);
     const wake = () => {
       setResting(false);
       window.clearTimeout(timer);
-      timer = window.setTimeout(rest, 3000);
+      timer = window.setTimeout(rest, delay);
     };
     const events = ["pointermove", "pointerdown", "keydown", "wheel"] as const;
     for (const e of events) window.addEventListener(e, wake, { passive: true });
@@ -593,31 +791,37 @@ function useResting(on: boolean) {
       for (const e of events) window.removeEventListener(e, wake);
       setResting(false);
     };
-  }, [on]);
+  }, [on, delay]);
   return on && resting;
 }
 
 function StudioFull() {
   const t = useT();
   const close = useUi((s) => s.closeFull);
+  const go = useNav((s) => s.go);
   const tab = useUi((s) => s.fullTab);
   const setTab = useUi((s) => s.setFullTab);
   const appearance = useUi((s) => s.appearance);
   const setAppearance = useUi((s) => s.setAppearance);
   const track = useCurrentTrack();
   const sound = useStreamTrack(track);
-  const from = useSourceLabel();
+  const from = usePlayingFrom();
 
   const canSend = useSocial((s) => !!s.status?.profile);
   const openSend = useSocial((s) => s.openSend);
   const words = useShownLyrics(track);
-  const hasLyrics = words.isPending || hasWords(words.data);
-  // looking for the words by hand (for this track only)
-  const [searchFor, setSearchFor] = useState<number | null>(null);
-  const searching = !!track && searchFor === track.id;
+  const hasWordsNow = hasLyricsWords(words.data);
+  // looking for the words by hand (for this track only); the mode decides whether the search runs at once or the
+  // own-words editor opens first
+  const [searchRequest, setSearchRequest] = useState<{ trackId: number; mode: "search" | "own" } | null>(null);
+  const searching = !!track && searchRequest?.trackId === track.id;
+  const searchMode = searching && searchRequest ? searchRequest.mode : null;
   const searchAction = useRef<HTMLButtonElement>(null);
+  const openSearch = (mode: "search" | "own") => {
+    if (track) setSearchRequest({ trackId: track.id, mode });
+  };
   const endSearch = () => {
-    setSearchFor(null);
+    setSearchRequest(null);
     requestAnimationFrame(() => searchAction.current?.focus());
   };
   useEffect(() => {
@@ -627,7 +831,7 @@ function StudioFull() {
       if (!action) return;
       e.preventDefault();
       if (action === "search") {
-        setSearchFor(null);
+        setSearchRequest(null);
         requestAnimationFrame(() => searchAction.current?.focus());
       } else close();
     };
@@ -642,9 +846,10 @@ function StudioFull() {
   const [specOpen, setSpecOpen] = useState(false);
   // in a listening room: who's here (the queue tab shows the room)
   const listeners = useRoom((s) => s.room?.members ?? null);
-  // nothing to read here (the visualizer, a track without words) and nobody touching: the buttons fade back
+  // only the visualizer rests; reading lyrics or working the queue keeps every control in place
   const restingOn = useSettings((s) => s.prefs.restingPlayer);
-  const resting = useResting(restingOn && !!track && !specOpen && (tab === "visualizer" || (tab === "lyrics" && !hasLyrics && !searching)));
+  const restDelay = restingDelay(tab);
+  const resting = useResting(restingOn && !!track && !specOpen && restDelay !== null, restDelay ?? REST_AFTER_MS);
 
   return (
     <motion.section
@@ -654,13 +859,26 @@ function StudioFull() {
       exit={{ opacity: 0, scale: 0.985, transition: exit() }}
       className={`now-playing absolute inset-0 z-40 overflow-hidden${resting ? " resting" : ""}`}
     >
-      <div className={`absolute inset-0 transition-colors duration-500 ${tab === "visualizer" ? "bg-transparent" : "bg-[rgba(4,4,7,0.16)]"}`} />
+      <div className="np-scrim absolute inset-0 transition-colors duration-500" data-visualizer={tab === "visualizer" ? "" : undefined} />
       <header className="s-ftb">
         {track && from && (
-          <div className="s-from s-glass">
-            <span className="h-5 w-5 shrink-0 overflow-hidden rounded-[3px] bg-white/10">{track.artworkUrl && <img src={artwork(track.artworkUrl, "large") ?? undefined} alt="" className="h-full w-full object-cover" draggable={false} />}</span>
-            {t.playingFrom} <b className="truncate">{from}</b>
-          </div>
+          <button
+            type="button"
+            className="s-from s-glass"
+            onClick={() => {
+              close();
+              go(from.route);
+            }}
+            title={`${t.playingFrom} ${from.label}`}
+          >
+            <span className="s-from-mark grid h-5 w-5 shrink-0 place-items-center overflow-hidden rounded-[3px] bg-white/10">
+              {from.playlist ? <PlaylistCover playlist={from.playlist} size="large" /> : <Icon name={from.icon} size={14} />}
+            </span>
+            <span className="flex min-w-0 items-center gap-1 truncate">
+              {t.playingFrom} <b className="truncate">{from.label}</b>
+            </span>
+            <span aria-hidden="true" className="s-from-chevron">›</span>
+          </button>
         )}
         <div className="ml-auto flex h-full items-center gap-1.5">
           {listeners && (
@@ -679,10 +897,18 @@ function StudioFull() {
               {t.sendToFriends}
             </button>
           )}
-          <button type="button" className="no-drag grid h-full w-12 place-items-center text-muted hover:bg-[var(--row-hover)] hover:text-text" onClick={close} aria-label={t.fullPlayerClose} title={t.fullPlayerClose}>
-            <Icon name="collapse" size={14} />
-          </button>
-          <div className="ml-1 h-full">
+          <div className="ml-1 flex h-full items-center gap-2">
+            <button
+              type="button"
+              className="s-btn s-glass s-tip no-drag !h-8 !px-2.5"
+              onClick={close}
+              aria-label={t.fullPlayerClose}
+              data-tip={t.fullPlayerClose}
+            >
+              <Icon name="chevronDown" size={16} />
+              <span className="rounded border border-[var(--s-line2)] px-1 font-type text-[10px] leading-4 text-muted">Esc</span>
+            </button>
+            <span aria-hidden="true" className="s-ftb-sep" />
             <WindowButtons />
           </div>
         </div>
@@ -693,16 +919,27 @@ function StudioFull() {
             <div className="s-fullq-panel s-glass w-full max-w-[540px]">{listeners ? <RoomPanel /> : <QueuePanel showCurrent={false} />}</div>
           ) : searching ? (
             <div className="lyrics-search-surface my-6 max-h-full w-full max-w-[560px] overflow-y-auto rounded-xl p-4" data-keys-own>
-              <ManualSearch key={track.id} track={track} onDone={endSearch} />
+              <ManualSearch
+                key={`${track.id}:${searchMode}`}
+                track={track}
+                onDone={endSearch}
+                autoSearch={searchMode === "search"}
+                initialOwn={searchMode === "own"}
+              />
             </div>
           ) : (
             <div className={`lyrics-stage relative flex min-h-0 w-full max-w-[640px] flex-col ${tab === "lyrics" ? "" : "hidden"}`}>
-              <div className="min-h-0 flex-1"><Words key={track.id} track={track} /></div>
-              {!words.isPending && <div className="lyrics-actions flex shrink-0 flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
-                {hasWords(words.data) && <LyricsSource lyrics={words.data} syncing={words.syncing} />}
-                {words.isError && <button type="button" className="s-btn" onClick={() => void words.refetch()}>{t.tryAgain}</button>}
-                <button ref={searchAction} type="button" className="s-btn" onClick={() => setSearchFor(track.id)}>{hasWords(words.data) ? t.lyricsWrong : t.lyricsSearch}</button>
-              </div>}
+              <div className="min-h-0 flex-1">
+                <Words key={track.id} track={track} onSearch={() => openSearch("search")} onOwn={() => openSearch("own")} searchRef={searchAction} />
+              </div>
+              {!words.isPending && hasWordsNow && (
+                <div className="lyrics-actions flex shrink-0 flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
+                  <LyricsSource lyrics={words.data} syncing={words.syncing} />
+                  <button ref={searchAction} type="button" className="s-btn ml-auto" onClick={() => openSearch("search")}>
+                    {t.lyricsWrong}
+                  </button>
+                </div>
+              )}
             </div>
           )}
         </StudioBody>
@@ -712,40 +949,46 @@ function StudioFull() {
       {track && tab === "lyrics" && <ReviewBar track={track} />}
       {track && bottomBand && <BottomSpectrum look={spec} />}
       <SpectrumPopover open={specOpen} onClose={() => setSpecOpen(false)} />
-      <div className="s-dock s-glass" role="tablist">
-        {TABS.map((x) => (
-          <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? "on" : ""} title={x.id === "visualizer" ? t.visualizerModeHint : undefined} onClick={() => setTab(x.id)}>
-            <Icon name={x.icon} size={14} />
-            {label(x.id)}
+      <div className="s-dock-wrap">
+        <div className="s-dock s-glass" role="tablist" aria-label={t.nowPlaying}>
+          {TABS.map((x) => (
+            <button key={x.id} type="button" role="tab" aria-selected={tab === x.id} className={tab === x.id ? "on" : ""} title={x.id === "visualizer" ? t.visualizerModeHint : undefined} onClick={() => setTab(x.id)}>
+              <Icon name={x.icon} size={14} />
+              {label(x.id)}
+            </button>
+          ))}
+        </div>
+        <div className="s-dock s-dock-tools s-glass">
+          <button
+            type="button"
+            className={specOpen ? "on" : ""}
+            onClick={() => {
+              setAppearance(null);
+              setSpecOpen((o) => !o);
+            }}
+            aria-expanded={specOpen}
+            aria-label={t.spectrumSettings}
+            data-spectrum-toggle
+            title={t.spectrumModeHint}
+          >
+            <Icon name="sparkle" size={14} />
+            {t.spectrumShort}
           </button>
-        ))}
-        <button
-          type="button"
-          className={specOpen ? "on" : ""}
-          onClick={() => {
-            setAppearance(null);
-            setSpecOpen((o) => !o);
-          }}
-          aria-expanded={specOpen}
-          data-spectrum-toggle
-          title={t.spectrumModeHint}
-        >
-          <Icon name="sparkle" size={14} />
-          {t.spectrumSettings}
-        </button>
-        <button
-          type="button"
-          className={appearance === "full" ? "on" : ""}
-          onClick={() => {
-            setSpecOpen(false);
-            setAppearance(appearance === "full" ? null : "full");
-          }}
-          aria-expanded={appearance === "full"}
-          data-appearance-toggle
-        >
-          <Icon name="image" size={14} />
-          {t.background}
-        </button>
+          <button
+            type="button"
+            className={appearance === "full" ? "on" : ""}
+            onClick={() => {
+              setSpecOpen(false);
+              setAppearance(appearance === "full" ? null : "full");
+            }}
+            aria-expanded={appearance === "full"}
+            data-appearance-toggle
+            title={t.background}
+          >
+            <Icon name="image" size={14} />
+            {t.background}
+          </button>
+        </div>
       </div>
     </motion.section>
   );
@@ -763,12 +1006,17 @@ function OgFull() {
   const sound = useStreamTrack(track);
   const studio = useSettings((s) => s.prefs.look.design === "studio");
   const words = useShownLyrics(track);
+  const hasWordsNow = hasLyricsWords(words.data);
   const split = !!track;
-  const [searchFor, setSearchFor] = useState<number | null>(null);
-  const searching = !!track && searchFor === track.id;
+  const [searchRequest, setSearchRequest] = useState<{ trackId: number; mode: "search" | "own" } | null>(null);
+  const searching = !!track && searchRequest?.trackId === track.id;
+  const searchMode = searching && searchRequest ? searchRequest.mode : null;
   const searchAction = useRef<HTMLButtonElement>(null);
+  const openSearch = (mode: "search" | "own") => {
+    if (track) setSearchRequest({ trackId: track.id, mode });
+  };
   const endSearch = () => {
-    setSearchFor(null);
+    setSearchRequest(null);
     requestAnimationFrame(() => searchAction.current?.focus());
   };
 
@@ -779,7 +1027,7 @@ function OgFull() {
       if (!action) return;
       e.preventDefault();
       if (action === "search") {
-        setSearchFor(null);
+        setSearchRequest(null);
         requestAnimationFrame(() => searchAction.current?.focus());
       } else close();
     };
@@ -796,7 +1044,8 @@ function OgFull() {
       className="now-playing absolute inset-x-0 bottom-0 top-10 z-40 overflow-hidden"
     >
       {studio ? (
-        <div className="absolute inset-0 bg-[rgba(4,4,7,0.28)]" />
+        // one neutral glass veil over the scene, the same ink as the panels — never a colder blue-black
+        <div className="absolute inset-0" style={{ background: "rgba(var(--glass-rgb), 0.28)" }} />
       ) : (
         <div className="absolute inset-0 overflow-hidden bg-[#070915]">
           {track?.artworkUrl && <img src={artwork(track.artworkUrl, "t300x300") ?? undefined} alt="" className="h-full w-full scale-125 object-cover opacity-45 blur-3xl" draggable={false} />}
@@ -810,15 +1059,21 @@ function OgFull() {
         <div className={`relative grid h-full min-h-0 gap-10 px-12 pb-8 pt-10 ${split ? "grid-cols-[minmax(0,5fr)_minmax(0,6fr)]" : "grid-cols-1"}`}>
           <Stage track={track} sound={sound} />
           {split && (
-            searching ? <div className="lyrics-search-surface min-h-0 overflow-y-auto rounded-xl p-4"><ManualSearch key={track.id} track={track} onDone={endSearch} /></div> :
-            <div className="lyrics-stage relative flex min-h-0 min-w-0 flex-col">
-              <div className="min-h-0 flex-1"><Words key={track.id} track={track} /></div>
-              {!words.isPending && <div className="lyrics-actions flex flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
-                {hasWords(words.data) && <LyricsSource lyrics={words.data} syncing={words.syncing} />}
-                {words.isError && <button type="button" className="s-btn" onClick={() => void words.refetch()}>{t.tryAgain}</button>}
-                <button ref={searchAction} type="button" className="s-btn" onClick={() => setSearchFor(track.id)}>{hasWords(words.data) ? t.lyricsWrong : t.lyricsSearch}</button>
-              </div>}
-            </div>
+            searching ? (
+              <div className="lyrics-search-surface min-h-0 overflow-y-auto rounded-xl p-4">
+                <ManualSearch key={`${track.id}:${searchMode}`} track={track} onDone={endSearch} autoSearch={searchMode === "search"} initialOwn={searchMode === "own"} />
+              </div>
+            ) : (
+              <div className="lyrics-stage relative flex min-h-0 min-w-0 flex-col">
+                <div className="min-h-0 flex-1"><Words key={track.id} track={track} onSearch={() => openSearch("search")} onOwn={() => openSearch("own")} searchRef={searchAction} /></div>
+                {!words.isPending && hasWordsNow && (
+                  <div className="lyrics-actions flex flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
+                    <LyricsSource lyrics={words.data} syncing={words.syncing} />
+                    <button ref={searchAction} type="button" className="s-btn" onClick={() => openSearch("search")}>{t.lyricsWrong}</button>
+                  </div>
+                )}
+              </div>
+            )
           )}
         </div>
       ) : (

@@ -865,6 +865,23 @@ html[data-activity="blurred"] .s-eq i {
 .s-vol:focus-visible::-webkit-slider-thumb {
   opacity: 1;
 }
+/* the fullscreen volume is a control in its own right: the knob is visible at rest, not a second progress bar */
+.s-vol-full {
+  height: 20px;
+}
+.s-vol-full::-webkit-slider-thumb {
+  width: 10px;
+  height: 10px;
+  margin-top: -3.5px;
+  opacity: 1;
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.28);
+}
+.s-vol-full:hover::-webkit-slider-thumb,
+.s-vol-full:active::-webkit-slider-thumb,
+.s-vol-full:focus-visible::-webkit-slider-thumb {
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.25);
+}
 
 /* ── popovers (Appearance, output device) ── */
 .s-pop {
@@ -1015,20 +1032,58 @@ html[data-activity="blurred"] .s-eq i {
   height: 28px;
   align-items: center;
   gap: 8px;
-  padding: 0 10px 0 4px;
+  padding: 0 9px 0 4px;
   border-radius: var(--r2);
   font-size: 12px;
   color: var(--muted);
+  text-align: left;
+  cursor: pointer;
+  transition:
+    background-color var(--motion-color),
+    border-color var(--motion-color),
+    color var(--motion-color);
+}
+.s-from:hover {
+  background: rgba(var(--glass-rgb), 0.78);
+  border-color: var(--s-line2);
+  color: var(--text);
 }
 .s-from b {
   color: var(--text);
   font-weight: 600;
 }
-.s-dock {
+.s-from-mark {
+  font-size: 0;
+}
+.s-from-chevron {
+  margin-left: 1px;
+  font-size: 17px;
+  line-height: 1;
+  color: var(--s-dim);
+  transition: transform var(--motion-color);
+}
+.s-from:hover .s-from-chevron {
+  color: var(--text);
+  transform: translateX(1px);
+}
+.s-ftb-sep {
+  width: 1px;
+  height: 20px;
+  flex: none;
+  background: var(--s-line);
+}
+/* the dock and the right panel share one right edge: no step between the content and the controls below it */
+.s-dock-wrap {
   position: absolute;
-  right: 14px;
+  right: max(32px, calc((100vw - 1440px) / 2 + 32px));
   bottom: 14px;
   z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.s-dock {
+  position: static;
   display: flex;
   gap: 2px;
   padding: 3px;
@@ -1036,20 +1091,34 @@ html[data-activity="blurred"] .s-eq i {
 }
 .s-dock button {
   display: flex;
-  height: 28px;
+  height: 34px;
   align-items: center;
   gap: 7px;
-  padding: 0 11px;
+  padding: 0 12px;
   border-radius: var(--r2);
   font-size: 12px;
   color: var(--muted);
+  transition:
+    color var(--motion-color),
+    background-color var(--motion-color),
+    box-shadow var(--motion-color);
 }
 .s-dock button:hover {
   color: var(--text);
 }
-.s-dock button.on {
+.s-dock [role="tab"].on {
+  background: rgba(var(--accent-rgb), 0.2);
+  color: var(--text);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.16);
+}
+.s-dock [role="tab"].on:hover {
+  background: rgba(var(--accent-rgb), 0.27);
+}
+/* view settings are a separate pill, not more tabs */
+.s-dock-tools button.on {
   background: var(--s-sel);
   color: var(--text);
+  box-shadow: inset 0 0 0 1px var(--s-line2);
 }
 html[data-design="studio"] .np-line {
   font-size: clamp(22px, 2.4vw, 32px);

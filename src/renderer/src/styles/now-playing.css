@@ -142,3 +142,45 @@
 .lyrics-actions, .lyrics-search-surface {
   background: rgba(5, 7, 12, .92);
 }
+
+/* ── Studio: one calm glass surface for the words, in the same colour temperature as the rest of the player ── */
+html[data-design="studio"] .lyrics-stage {
+  padding: 12px 14px 10px;
+  border: 1px solid var(--s-line);
+  border-radius: var(--r);
+  background: linear-gradient(to bottom, rgba(var(--glass-rgb), 0.88), rgba(var(--glass-rgb), 0.78));
+  backdrop-filter: blur(var(--pblur)) saturate(1.15);
+  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+}
+/* the old vertical gradient scrim (and the hard dark slab it made) belongs to the og design only */
+html[data-design="studio"] .lyrics-stage::before {
+  display: none;
+}
+html[data-design="studio"] .lyrics-stage .np-line {
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.45);
+}
+/* the source line is a quiet footnote, not a second black panel */
+html[data-design="studio"] .lyrics-actions {
+  padding: 8px 2px 0;
+  background: transparent;
+}
+html[data-design="studio"] .lyrics-search-surface {
+  border: 1px solid var(--s-line);
+  background: rgba(var(--glass-rgb), 0.88);
+  backdrop-filter: blur(var(--pblur)) saturate(1.15);
+}
+/* the fullscreen veil uses the same neutral glass ink as the panels, so a warm cover cannot leave a cold blue slab */
+html[data-design="studio"] .now-playing .np-scrim {
+  background: rgba(var(--glass-rgb), 0.34);
+}
+html[data-design="studio"] .now-playing .np-scrim[data-visualizer] {
+  background: transparent;
+}
+html[data-design="studio"].lite .lyrics-stage,
+html[data-design="studio"].lite .lyrics-search-surface {
+  backdrop-filter: none;
+  background: rgba(var(--glass-rgb), max(var(--glass-a), 0.88));
+}
+html[data-design="studio"].thin-glass .lyrics-stage {
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
