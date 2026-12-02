@@ -257,6 +257,97 @@ test("giving up after repeated audio-service crashes pauses the element (no infi
 });
 
 
+test("Retry after giving up with the equalizer on starts the track again instead of hanging on loading", async () => {
+  // heard: the audio service died a few times, Retry was pressed — and the player sat on loading forever
+  const realNow = performance.now.bind(performance);
+  let shift = 0;
+  performance.now = () => realNow() + shift;
+  const originalContext = globalThis.AudioContext;
+  const contexts = [];
+  const node = () => ({ connect: (next) => next, disconnect: () => undefined });
+  globalThis.AudioContext = class {
+    state = "running";
+    destination = node();
+    #handlers = [];
+    constructor() {
+      contexts.push(this);
+    }
+    addEventListener(event, fn) {
+      if (event === "statechange") this.#handlers.push(fn);
+    }
+    #statechange() {
+      for (const fn of this.#handlers) fn();
+    }
+    createGain() {
+      return { ...node(), gain: { value: 1 } };
+    }
+    createBiquadFilter() {
+      return { ...node(), type: "", frequency: { value: 0 }, Q: { value: 0 }, gain: { value: 0 } };
+    }
+    createMediaElementSource() {
+      return node();
+    }
+    createAnalyser() {
+      return { ...node(), fftSize: 0, smoothingTimeConstant: 0, frequencyBinCount: 512, getByteFrequencyData: (data) => data.fill(255) };
+    }
+    async resume() {
+      this.state = "running";
+      this.#statechange();
+    }
+    async suspend() {
+      this.state = "suspended";
+      this.#statechange();
+    }
+    async close() {
+      this.state = "closed";
+      this.#statechange();
+    }
+    async setSinkId() {}
+  };
+  try {
+    // the chain is only built where an element may be routed at all, and only while the equalizer wants it
+    engine.setGraphicsStatus({ gpuCompositing: "enabled" });
+    engine.setEq({ enabled: true, gains: [] });
+    player.playFrom([T(1)], 0, { kind: "static" });
+    await flush();
+    playing().meta(200);
+    playing().tick(42);
+    assert.equal(playing().paused, false);
+    assert.ok(contexts.length >= 1, "the equalizer should have built the chain");
+
+    // two automatic rebuilds within the budget reload the stream; the third crash gives up and suspends the context
+    await engine.recoverSound("the audio service died, 1×");
+    await flush();
+    playing().meta(200);
+    await engine.recoverSound("the audio service died, 2×");
+    await flush();
+    playing().meta(200);
+    await engine.recoverSound("the audio service died, 3×");
+    await flush();
+
+    assert.equal(usePlayer.getState().status, "error");
+    assert.equal(playing().paused, true, "give-up must pause the deck");
+    assert.equal(contexts.at(-1).state, "suspended", "give-up must suspend the context");
+
+    // pressing Retry resets the budget: a suspended context with paused decks needs the tract rebuilt, not a resume
+    player.retry();
+    await flush(5);
+    const el = playing();
+    el.meta(200);
+    assert.equal(el.paused, false, "Retry must start the track again after give-up");
+    assert.notEqual(usePlayer.getState().status, "error");
+    assert.equal(el.currentTime, 42, "Retry must keep the playback position");
+  } finally {
+    if (originalContext) globalThis.AudioContext = originalContext;
+    else delete globalThis.AudioContext;
+    engine.setEq({ enabled: false, gains: [] });
+    engine.setGraphicsStatus(null);
+    shift += 120_000;
+    engine.recoveryBudget();
+    performance.now = realNow;
+  }
+});
+
 test("the sound-reactive background observes the first track without taking over its output", async () => {
   const contexts = [];
   const track = { readyState: "live", stop: () => { track.readyState = "ended"; } };

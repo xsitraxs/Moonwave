@@ -1026,8 +1026,10 @@ export function recoverSound(why: string): Promise<void> {
     const now = performance.now();
     spent = spent.filter((at) => now - at < REBUILD_BUDGET_MS);
     const wanted = events?.wanted() ?? false;
-    // only a sleeping context is cheaply woken; anything else (no context, or one that closed) needs fresh elements
-    const resumable = ctx?.state === "suspended";
+    // only a sleeping context is cheaply woken, and only while a deck still wants to play: after give-up the decks
+    // are paused and the context is suspended, so a resume would wake the chain and leave the player on loading —
+    // that case needs the rebuild, which puts the track back on fresh elements
+    const resumable = ctx?.state === "suspended" && decks.some((d) => d.track && !d.audio.paused);
     const step = recoveryStep({ wanted, rebuilds: spent.length, resumable, dead: !resumable });
     if (step === "none") return;
     if (step === "give-up") {
