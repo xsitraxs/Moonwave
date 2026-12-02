@@ -588,3 +588,59 @@ test("the backdrop returns to rest when capture loses its audio track mid-playba
     else delete globalThis.AudioContext;
   }
 });
+
+test("a pause pressed while an expired stream's URL is refreshed keeps the track paused when the fresh URL lands", async () => {
+  // heard: the sound dropped mid-track (the signed URL expired), pause was pressed while a new URL was fetched — and
+  // the track came back playing on its own
+  let hang = false;
+  let release;
+  handlers["data:stream"] = (id) => (hang ? new Promise((r) => (release = () => r(stream(id)))) : stream(id));
+  player.playFrom([T(13)], 0, { kind: "static" });
+  await flush();
+  const el = playing();
+  el.meta(200);
+  el.tick(100);
+  hang = true;
+  el.fail(); // the first URL expired: the deck asks main for a fresh one
+  await flush();
+  assert.ok(release, "the deck should have asked for a new URL");
+  player.toggle(); // the person pauses meanwhile
+  await flush();
+  assert.equal(usePlayer.getState().status, "paused");
+  release();
+  await flush();
+  const fresh = playing();
+  fresh.meta(200);
+  assert.equal(fresh.paused, true, "the refreshed stream resumed although pause was pressed while it was fetched");
+  assert.equal(fresh.currentTime, 100, "the refreshed stream must still start where the old one stopped");
+  assert.equal(usePlayer.getState().status, "paused");
+});
+
+test("pause, then play, while a protected track's substitute is searched for: the substitute plays", async () => {
+  // heard: on a fresh player pressed play on a protected track, pause while the app looked for another upload, then
+  // play again — the substitute came up paused, as if the last press had been pause
+  const { useSettings } = await import("./stubs/settings.mjs");
+  const prefs = useSettings.getState().prefs;
+  useSettings.setState({ prefs: { ...prefs, substitute: true } });
+  let release;
+  handlers["data:alternatives"] = () => new Promise((r) => (release = () => r([T(120)])));
+  try {
+    player.playFrom([T(12, { playability: "drm" })], 0, { kind: "static" });
+    await flush();
+    player.toggle(); // pause
+    await flush();
+    assert.equal(usePlayer.getState().status, "paused");
+    player.toggle(); // play again while the search is still out
+    await flush();
+    assert.equal(usePlayer.getState().status, "loading", "a load is on its way: the button must show that, not a dead play");
+    release();
+    await flush();
+    const el = playing();
+    assert.match(el.src, /\/120\//);
+    el.meta(200);
+    assert.equal(el.paused, false, "the substitute loaded paused although play was the last thing pressed");
+    assert.equal(usePlayer.getState().status, "playing");
+  } finally {
+    useSettings.setState({ prefs });
+  }
+});
