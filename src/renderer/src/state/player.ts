@@ -574,6 +574,17 @@ async function advance(auto: boolean) {
 
 // ---- actions ------------------------------------------------------------------------------------------------------
 
+/**
+ * The person asked for sound (the button, a media key). Nothing can start yet while the stream URL — or a protected
+ * track's substitute — is still being looked for: the player then shows "loading" rather than a play button that
+ * does nothing, and the substitute's load, which asks whether the person paused in the meantime, sees the intent
+ * to play. The load on its way starts the sound itself when it lands (Deck.wantPlay).
+ */
+function resume() {
+  if (get().index < 0) return;
+  if (!engine.play()) set({ status: "loading" });
+}
+
 export const player = {
   /** Play `tracks` from `index`; `source` lets the queue keep loading (or shuffle) the whole list it came from. */
   playFrom(tracks: Track[], index: number, source: QueueSource, startAt?: number) {
@@ -629,9 +640,9 @@ export const player = {
     if (index < 0) return;
     if (status === "playing" || status === "loading") engine.pause();
     else if (status === "error") start(index);
-    else engine.play();
+    else resume();
   },
-  play: () => (remote ? remote.play() : engine.play()),
+  play: () => (remote ? remote.play() : resume()),
   pause: () => (remote ? remote.pause() : engine.pause()),
   next: () => {
     if (remote) return remote.next();

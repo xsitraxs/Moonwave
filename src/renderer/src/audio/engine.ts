@@ -707,19 +707,24 @@ export function stop() {
   decks.forEach((d) => d.stop());
 }
 
-export function play() {
-  if (!active.track) return;
+/**
+ * The person asked for sound. False when there is nothing to start yet — no track loaded, or its stream URL still
+ * on its way (attach() starts the track itself when it lands) — so the caller shows "loading" rather than a play
+ * button that does nothing; true once the element was told to play (or the tract is being rebuilt to play).
+ */
+export function play(): boolean {
+  if (!active.track) return false;
   // the person asked for sound again: a stream still on its way starts by itself when it arrives (attach reads this)
   active.wantPlay = true;
   // the person asked for sound: if the active element was left in a closed graph it can never output again, so
   // rebuild the tract on fresh elements and start the track there rather than believe the play() call
   if (inLimbo.has(active.audio)) {
     void restartDecks(true);
-    return;
+    return true;
   }
   // no source yet: play() on an empty element rejects with NotSupportedError and would look like a broken output —
   // attach() starts the track itself the moment the URL arrives
-  if (!active.audio.src && !active.hls) return;
+  if (!active.audio.src && !active.hls) return false;
   void wakeChain();
   void active.audio.play().catch((err: unknown) => {
     if (isPolicyRefusal(err)) {
@@ -730,6 +735,7 @@ export function play() {
     // the element itself won't start: the output is broken in a way only a rebuilt tract may fix
     events?.error("audio");
   });
+  return true;
 }
 
 export function pause() {
