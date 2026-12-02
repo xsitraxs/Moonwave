@@ -1,8 +1,10 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { enter, exit, shiftPx } from "@/lib/motion";
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { confirmLyricsChoice, lyricsDurationMismatch, lyricsPreview } from "@shared/lyricsChoice";
+import { cleanLyricsQuery } from "@shared/lyricsQuery";
+import { lyricsPhase, type LyricsPhase } from "@shared/lyricsState";
 import { largestMove } from "@shared/fitTiming";
 import type { Lyrics, LyricsHit, SyncRequest, Track } from "@shared/types";
 import { useT } from "@/i18n";
@@ -54,6 +56,55 @@ export function LyricsSource({ lyrics, syncing = false }: { lyrics: Lyrics | nul
         t.lyricsOwnSource
       )}
     </>
+  );
+}
+
+/**
+ * Nothing to read: a calm mark, one balanced line and the two ways forward. It owns its actions so no empty black
+ * footer is left under it, and the buttons sit right below the explanation.
+ */
+export function LyricsEmptyState({
+  phase,
+  onSearch,
+  onOwn,
+  onRetry,
+  searchRef,
+}: {
+  phase: Exclude<LyricsPhase, "loading" | "ready">;
+  onSearch: () => void;
+  onOwn: () => void;
+  onRetry?: () => void;
+  searchRef?: Ref<HTMLButtonElement>;
+}) {
+  const t = useT();
+  const title = phase === "error" ? t.lyricsErrorTitle : phase === "instrumental" ? t.lyricsInstrumentalTitle : t.lyricsEmptyTitle;
+  const hint = phase === "error" ? t.lyricsOffline : phase === "instrumental" ? t.lyricsInstrumentalHint : t.lyricsEmptyHint;
+  return (
+    <div className="flex h-full min-h-40 flex-col items-center justify-center px-6 py-8 text-center">
+      <div role="status" className="flex flex-col items-center">
+        <span className="mb-4 grid h-12 w-12 place-items-center rounded-full border border-[var(--s-line)] bg-white/[0.04] text-[var(--s-dim)]">
+          <Icon name={phase === "empty" ? "lyrics" : "search"} size={22} />
+        </span>
+        <p className="text-lg font-semibold text-white/95">{title}</p>
+        <p className="mt-2 max-w-[44ch] text-sm leading-relaxed text-white/70" style={{ textWrap: "balance" }}>
+          {hint}
+        </p>
+      </div>
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
+        {phase === "error" && onRetry && (
+          <button type="button" className="s-btn" onClick={onRetry}>
+            {t.tryAgain}
+          </button>
+        )}
+        <button type="button" ref={searchRef} className="s-btn pri" onClick={onSearch}>
+          <Icon name="search" size={15} />
+          {t.lyricsFind}
+        </button>
+        <button type="button" className="s-btn" onClick={onOwn}>
+          {t.lyricsOwn}
+        </button>
+      </div>
+    </div>
   );
 }
 
@@ -460,12 +511,12 @@ function SuggestLyrics({ track, name }: { track: Track; name: string }) {
 }
 
 /** The user's own words for a track: pasted here, kept on this computer, shown instead of anything found. */
-function OwnWords({ track, onDone }: { track: Track; onDone: () => void }) {
+function OwnWords({ track, onDone, defaultOpen = false }: { track: Track; onDone: () => void; defaultOpen?: boolean }) {
   const t = useT();
   const client = useQueryClient();
   const current = useLyrics(track).data;
   const mine = current?.source === "own";
-  const [open, setOpen] = useState(mine || !!draft(track.id).text);
+  const [open, setOpen] = useState(defaultOpen || mine || !!draft(track.id).text);
   const [text, setText] = useState(() => draft(track.id).text ?? (mine && current ? asText(current) : ""));
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -550,10 +601,10 @@ function OwnWords({ track, onDone }: { track: Track; onDone: () => void }) {
 }
 
 /** Looking for the words by hand when none (or the wrong ones) were found, or pasting one's own. */
-export function ManualSearch({ track, onDone }: { track: Track; onDone: () => void }) {
+export function ManualSearch({ track, onDone, autoSearch = false, initialOwn = false }: { track: Track; onDone: () => void; autoSearch?: boolean; initialOwn?: boolean }) {
   const t = useT();
   const client = useQueryClient();
-  const [text, setText] = useState(`${track.artist} ${track.title}`.replace(/[([{].*?[)\]}]/g, " ").replace(/\s+/g, " ").trim());
+  const [text, setText] = useState(() => cleanLyricsQuery(track.artist, track.title));
   const [hits, setHits] = useState<LyricsHit[] | null>(null);
   const [selected, setSelected] = useState<LyricsHit | null>(null);
   const current = useLyrics(track).data;
@@ -586,6 +637,17 @@ export function ManualSearch({ track, onDone }: { track: Track; onDone: () => vo
       if (mounted.current && seq.current === id) setBusy(false);
     }
   };
+
+  // Opened from the empty state's "Find lyrics": run the cleaned query at once. The sequence guard above keeps a
+  // slower earlier answer from replacing a newer one.
+  const autoStarted = useRef(false);
+  useEffect(() => {
+    if (!autoSearch || initialOwn || autoStarted.current) return;
+    autoStarted.current = true;
+    void search();
+    // The initial query is derived once from the track; this effect belongs to this mounted search.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [autoSearch, initialOwn]);
 
   const pick = async () => {
     if (!selected || saving) return;
@@ -630,7 +692,7 @@ export function ManualSearch({ track, onDone }: { track: Track; onDone: () => vo
       <p className="mb-3 text-sm text-text">{t.lyricsTrackDuration}: <b className="tabular-nums">{duration(track.durationMs)}</b></p>
       <form onSubmit={search} className="flex flex-wrap gap-2" data-keys-own>
         <label className="field sketch sketch-thin paper-fill flex min-w-0 flex-1 rounded-md">
-          <input autoFocus value={text} onChange={(e) => setText(e.target.value)} aria-label={t.lyricsSearch} placeholder={t.lyricsSearchHint} className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-text placeholder:text-muted/70" />
+          <input autoFocus={!initialOwn} value={text} onChange={(e) => setText(e.target.value)} aria-label={t.lyricsSearch} placeholder={t.lyricsSearchHint} className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-text placeholder:text-muted/70" />
         </label>
         <button type="submit" disabled={saving} aria-busy={busy} className="s-btn" aria-label={t.lyricsSearch}>
           <Icon name="search" size={18} />
@@ -665,51 +727,51 @@ export function ManualSearch({ track, onDone }: { track: Track; onDone: () => vo
           </li>
         ))}
       </ul>
-      {!saving && <OwnWords track={track} onDone={onDone} />}
+      {!saving && <OwnWords track={track} onDone={onDone} defaultOpen={initialOwn} />}
     </div>
   );
 }
 
 function Body({ track }: { track: Track }) {
   const t = useT();
-  const [searching, setSearching] = useState(false);
+  const [searchMode, setSearchMode] = useState<null | "search" | "own">(null);
+  const searching = searchMode !== null;
   const searchAction = useRef<HTMLButtonElement>(null);
   const endSearch = () => {
-    setSearching(false);
+    setSearchMode(null);
     requestAnimationFrame(() => searchAction.current?.focus());
   };
   const q = useShownLyrics(track);
   const l = q.data;
+  const phase = lyricsPhase(l, q.isPending, q.isError);
 
   return (
     <div className="min-h-0 flex-1 overflow-y-auto">
       <div className="flex items-center justify-between gap-2 px-4 pb-2">
         <p className="min-w-0 truncate font-type text-xs text-muted">{l ? t.lyricsFrom(l.artist, l.title) : track.title}</p>
         {!q.isPending && !searching && (
-          <button ref={searchAction} type="button" onClick={() => setSearching(true)} className="s-btn shrink-0">
+          <button ref={searchAction} type="button" onClick={() => setSearchMode("search")} className="s-btn shrink-0">
             {l ? t.lyricsWrong : t.lyricsSearch}
           </button>
         )}
       </div>
       {searching ? (
-        <ManualSearch track={track} onDone={endSearch} />
-      ) : q.isPending ? (
+        <ManualSearch track={track} onDone={endSearch} autoSearch={searchMode === "search"} initialOwn={searchMode === "own"} />
+      ) : phase === "loading" ? (
         <p className="px-4 font-type text-sm text-muted">{t.loadingMore}</p>
-      ) : q.isError ? (
-        <div className="px-4 text-sm text-muted">
-          <p>{t.lyricsOffline}</p>
-          <button type="button" onClick={() => void q.refetch()} className="mt-2 font-type text-xs text-text underline underline-offset-2 hover:text-glow">
-            {t.tryAgain}
-          </button>
-        </div>
-      ) : !l ? (
-        <p className="px-4 text-sm text-muted">{t.lyricsNone}</p>
-      ) : l.instrumental && !l.synced?.length && !l.plain ? (
-        <p className="px-4 text-sm text-muted">{t.lyricsInstrumental}</p>
-      ) : l.synced?.length ? (
-        <SyncedLines lines={l.synced} />
+      ) : phase === "ready" ? (
+        l!.synced?.length ? (
+          <SyncedLines lines={l!.synced} />
+        ) : (
+          <p className="whitespace-pre-line px-6 pb-24 text-[1.02rem] leading-relaxed text-text/90">{l!.plain}</p>
+        )
       ) : (
-        <p className="whitespace-pre-line px-6 pb-24 text-[1.02rem] leading-relaxed text-text/90">{l.plain}</p>
+        <LyricsEmptyState
+          phase={phase}
+          onSearch={() => setSearchMode("search")}
+          onOwn={() => setSearchMode("own")}
+          onRetry={phase === "error" ? () => void q.refetch() : undefined}
+        />
       )}
     </div>
   );

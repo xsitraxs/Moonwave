@@ -124,6 +124,7 @@ export default function Waveform({ track, height = 44, big = false, white = fals
     let dirty = true;
     let glow = "";
     let shadow = "";
+    let studio = false;
 
     const paint = () => {
       dpr = window.devicePixelRatio || 1;
@@ -131,16 +132,17 @@ export default function Waveform({ track, height = 44, big = false, white = fals
       h = Math.max(1, Math.round(height * dpr));
       canvas.width = played.width = rest.width = buffered.width = w;
       canvas.height = played.height = rest.height = buffered.height = h;
-      const bar = big ? 3 : 2;
-      const gap = 2;
+      const bar = big ? 3.5 : 2;
+      const gap = big ? 2.5 : 2;
       // the studio design: the accent from the cover and grey bars ahead; the night: yellow and violet
-      const studio = document.documentElement.dataset.design === "studio";
+      studio = document.documentElement.dataset.design === "studio";
       // --accent itself is still easing to the new colour when a palette arrives; its plain rgb copy is not
       const accentRgb = white ? "255, 255, 255" : studio ? accentRgbNow() : "242, 220, 26";
       glow = white || studio ? `rgb(${accentRgb})` : cssColor("--glow");
       shadow = `rgba(${accentRgb}, 0.8)`;
       paintBars(played.getContext("2d")!, peaks, w, h, dpr, { color: glow, alpha: 1, halo: `rgba(${accentRgb}, ${white ? 0.25 : studio ? 0.35 : 0.45})` }, track.id, bar, gap);
-      paintBars(rest.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#8e8e98" : "#6b55c8", alpha: studio ? 0.45 : 0.55, halo: null }, track.id, bar, gap);
+      // unplayed bars are a quiet bed, not a barcode: the played part and the white playhead carry the position
+      paintBars(rest.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#8e8e98" : "#6b55c8", alpha: studio ? 0.26 : 0.55, halo: null }, track.id, bar, gap);
       paintBars(buffered.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#b8b8c2" : "#9987dc", alpha: 0.72, halo: null }, track.id, bar, gap);
       dirty = true;
     };
@@ -165,10 +167,11 @@ export default function Waveform({ track, height = 44, big = false, white = fals
           if (bufX > x) ctx.drawImage(buffered, x, 0, bufX - x, h, x, 0, bufX - x, h);
           if (x > 0) ctx.drawImage(played, 0, 0, x, h, 0, 0, x, h);
           if (x > 0) {
-            // playhead: a thin glowing line across the whole height
-            ctx.shadowColor = shadow;
+            // playhead: a thin glowing line across the whole height. In Studio it is always white so it reads over
+            // the accent spectrum, not just over the bars.
+            ctx.shadowColor = studio ? "rgba(255,255,255,0.75)" : shadow;
             ctx.shadowBlur = 6 * dpr;
-            ctx.fillStyle = glow;
+            ctx.fillStyle = studio ? "#ffffff" : glow;
             ctx.fillRect(x - dpr, 0, 2 * dpr, h);
             ctx.shadowBlur = 0;
             ctx.shadowColor = "transparent";
