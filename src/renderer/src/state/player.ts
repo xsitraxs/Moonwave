@@ -221,11 +221,13 @@ function start(index: number, opts: { autoplay?: boolean; startAt?: number } = {
   set({ status: "loading" });
   void resolveSub(track).then((alt) => {
     if (gen !== starts) return;
+    // the search can take a while: a pause pressed in the meantime must not be undone by the load starting now
+    const play = autoplay && get().status !== "paused";
     if (alt) {
       set({ duration: alt.durationMs / 1000 });
-      void engine.load(track, { autoplay, startAt: opts.startAt, streamId: alt.id });
+      void engine.load(track, { autoplay: play, startAt: opts.startAt, streamId: alt.id });
     } else if (track.playability === "preview") {
-      void engine.load(track, { autoplay, startAt: opts.startAt });
+      void engine.load(track, { autoplay: play, startAt: opts.startAt });
     } else {
       set({ status: "error", error: "unavailable" });
       // not a silent skip: it plays on SoundCloud itself (throttled while a DJ session owns playback)
@@ -552,6 +554,9 @@ async function advance(auto: boolean) {
     } finally {
       stop();
     }
+    // the fill was waiting: a pause that came in the meantime (the person, the sleep timer) must not be undone by an
+    // automatic next track — a manual next() (auto false) still starts it
+    if (auto && get().status === "paused") return;
     const { index, repeat } = get();
     next = nextIndex(index, repeat === "all" || !auto);
   }

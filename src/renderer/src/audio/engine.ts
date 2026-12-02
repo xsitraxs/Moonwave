@@ -293,6 +293,12 @@ class Deck {
   private onMetadata: (() => void) | null = null;
   /** a track is starting: the pause events the old source fires while switching are not a real pause */
   starting = false;
+  /**
+   * The person wants this deck audible. A load captures it at its start and attach() re-reads it when the stream
+   * finally arrives — a pause pressed while the URL was on its way must not be undone by the play() attach would
+   * otherwise make with the autoplay captured before the pause.
+   */
+  wantPlay = false;
   /** 0..1, the crossfade's share of this deck */
   level = 1;
   gain: GainNode | null = null;
@@ -448,7 +454,7 @@ class Deck {
     this.audio.load();
   }
 
-  attach(info: StreamInfo, from: number, autoplay: boolean) {
+  attach(info: StreamInfo, from: number) {
     this.teardown();
     // the person dragged the position while the URL was being fetched: that is where they want to be
     const startAt = this.pendingSeek ?? from;
@@ -481,13 +487,17 @@ class Deck {
         el.addEventListener("loadedmetadata", jump, { once: true });
       }
     }
-    if (autoplay) {
+    if (this.wantPlay) {
       this.starting = true;
       void wakeChain();
       void this.audio.play().catch(() => {
         this.starting = false;
         if (this === active) events?.paused();
       });
+    } else {
+      // paused while the URL was fetching: the stream attaches quietly and stays paused (no event fires here —
+      // engine.pause() already told the store when the person pressed it)
+      this.starting = false;
     }
   }
 
@@ -512,7 +522,8 @@ class Deck {
       const info = await call("data:stream", this.streamId);
       if (info.protocol === "hls") await loadHls();
       if (gen !== this.gen) return;
-      this.attach(info, at, wasPlaying);
+      this.wantPlay = wasPlaying;
+      this.attach(info, at);
     } catch (err) {
       if (gen === this.gen && this === active) events?.error(errorCode(err));
     }
@@ -526,13 +537,14 @@ class Deck {
     this.refreshedAt = 0;
     this.pendingSeek = null;
     this.mediaRecovered = false;
+    this.wantPlay = opts.autoplay;
     this.starting = opts.autoplay;
     this.teardown();
     try {
       const info = (await takePrefetched(this.streamId)) ?? (await call("data:stream", this.streamId));
       if (info.protocol === "hls") await loadHls();
       if (gen !== this.gen) return false;
-      this.attach(info, opts.startAt ?? 0, opts.autoplay);
+      this.attach(info, opts.startAt ?? 0);
       if (info.snipped && this.streamId === track.id && track.playability === "ok") events?.snippet(track);
       return true;
     } catch (err) {
@@ -694,12 +706,17 @@ export function stop() {
 
 export function play() {
   if (!active.track) return;
+  // the person asked for sound again: a stream still on its way starts by itself when it arrives (attach reads this)
+  active.wantPlay = true;
   // the person asked for sound: if the active element was left in a closed graph it can never output again, so
   // rebuild the tract on fresh elements and start the track there rather than believe the play() call
   if (inLimbo.has(active.audio)) {
     void restartDecks(true);
     return;
   }
+  // no source yet: play() on an empty element rejects with NotSupportedError and would look like a broken output —
+  // attach() starts the track itself the moment the URL arrives
+  if (!active.audio.src && !active.hls) return;
   void wakeChain();
   void active.audio.play().catch((err: unknown) => {
     if (isPolicyRefusal(err)) {
@@ -714,7 +731,15 @@ export function play() {
 
 export function pause() {
   endFade();
-  active.audio.pause();
+  // what the person asked for: a stream still fetching must not start on its own when it arrives (attach reads this)
+  for (const d of decks) d.wantPlay = false;
+  if (!active.audio.paused) {
+    // the element is audible: its own pause event tells the store
+    active.audio.pause();
+  } else if (events?.wanted()) {
+    // an element that never started fires no pause event, but the button must still flip to "paused"
+    events?.paused();
+  }
 }
 
 export function seek(seconds: number) {

@@ -57,6 +57,52 @@ test("a seek made while the stream URL is on its way is where playback starts", 
   assert.equal(el.currentTime, 75, "the seek was lost and the track started from 0:00");
 });
 
+test("a pause while the stream URL is still loading keeps the track from starting when it arrives", async () => {
+  // heard: pressed pause while the first track was still loading; a moment later it started playing on its own
+  let release;
+  handlers["data:stream"] = (id) => new Promise((r) => (release = () => r(stream(id))));
+  player.playFrom([T(1)], 0, { kind: "static" });
+  await flush();
+  assert.equal(usePlayer.getState().status, "loading");
+  player.toggle();
+  assert.equal(usePlayer.getState().status, "paused", "the pause did not reach the player while the URL was on its way");
+  release();
+  await flush();
+  const el = playing();
+  assert.ok(el, "the stream never attached");
+  assert.equal(el.paused, true, "the track started playing although it had been paused");
+  assert.equal(usePlayer.getState().status, "paused");
+  player.toggle();
+  await flush();
+  assert.equal(playing().paused, false, "play after the pause must start the track");
+  assert.equal(usePlayer.getState().status, "playing");
+});
+
+test("a pause while a substitute upload is searched for keeps the substitute from starting", async () => {
+  // heard: paused right when the app went looking for another upload of a protected track; the substitute began anyway
+  const { useSettings } = await import("./stubs/settings.mjs");
+  const prefs = useSettings.getState().prefs;
+  useSettings.setState({ prefs: { ...prefs, substitute: true } });
+  let release;
+  handlers["data:alternatives"] = () => new Promise((r) => (release = () => r([T(77)])));
+  try {
+    player.playFrom([T(2, { playability: "drm" })], 0, { kind: "static" });
+    await flush();
+    assert.equal(usePlayer.getState().status, "loading");
+    player.toggle();
+    assert.equal(usePlayer.getState().status, "paused", "the pause did not reach the player while the search was out");
+    release();
+    await flush();
+    const el = playing();
+    assert.ok(el, "the substitute never attached");
+    assert.match(el.src, /\/77\//);
+    assert.equal(el.paused, true, "the substitute started playing although it had been paused");
+    assert.equal(usePlayer.getState().status, "paused");
+  } finally {
+    useSettings.setState({ prefs });
+  }
+});
+
 test("a long mix refreshes its URL more than once, 30 s apart; one failing again at once is an error", async () => {
   const realNow = performance.now.bind(performance);
   let shift = 0;
