@@ -588,3 +588,30 @@ test("the backdrop returns to rest when capture loses its audio track mid-playba
     else delete globalThis.AudioContext;
   }
 });
+
+test("a pause pressed while an expired stream's URL is refreshed keeps the track paused when the fresh URL lands", async () => {
+  // heard: the sound dropped mid-track (the signed URL expired), pause was pressed while a new URL was fetched — and
+  // the track came back playing on its own
+  let hang = false;
+  let release;
+  handlers["data:stream"] = (id) => (hang ? new Promise((r) => (release = () => r(stream(id)))) : stream(id));
+  player.playFrom([T(13)], 0, { kind: "static" });
+  await flush();
+  const el = playing();
+  el.meta(200);
+  el.tick(100);
+  hang = true;
+  el.fail(); // the first URL expired: the deck asks main for a fresh one
+  await flush();
+  assert.ok(release, "the deck should have asked for a new URL");
+  player.toggle(); // the person pauses meanwhile
+  await flush();
+  assert.equal(usePlayer.getState().status, "paused");
+  release();
+  await flush();
+  const fresh = playing();
+  fresh.meta(200);
+  assert.equal(fresh.paused, true, "the refreshed stream resumed although pause was pressed while it was fetched");
+  assert.equal(fresh.currentTime, 100, "the refreshed stream must still start where the old one stopped");
+  assert.equal(usePlayer.getState().status, "paused");
+});

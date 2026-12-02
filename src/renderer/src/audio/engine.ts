@@ -517,12 +517,15 @@ class Deck {
     this.mediaRecovered = false;
     const at = this.audio.currentTime;
     const wasPlaying = !this.audio.paused;
+    // taken down here, before the URL is asked for, not when it lands: a pause pressed while the refresh was on its
+    // way clears this (engine.pause), and a value written back afterwards would undo that pause — the same race the
+    // first load had
+    this.wantPlay = wasPlaying;
     const gen = this.gen;
     try {
       const info = await call("data:stream", this.streamId);
       if (info.protocol === "hls") await loadHls();
       if (gen !== this.gen) return;
-      this.wantPlay = wasPlaying;
       this.attach(info, at);
     } catch (err) {
       if (gen === this.gen && this === active) events?.error(errorCode(err));
