@@ -206,6 +206,8 @@ let starts = 0;
 function start(index: number, opts: { autoplay?: boolean; startAt?: number } = {}) {
   const track = get().queue[index];
   if (!track) return;
+  // any auto-skip armed for a previous failure must not skip the track the person just picked
+  window.clearTimeout(skipTimer);
   const gen = ++starts;
   const autoplay = opts.autoplay ?? true;
   set({ index, error: null, duration: track.durationMs / 1000 });
@@ -493,6 +495,8 @@ engine.bindEngine({
     });
   },
   advanced: (track) => {
+    // the queue moved on by itself: a skip still armed for an earlier failure would skip this track too
+    window.clearTimeout(skipTimer);
     const { queue, index } = get();
     let at = queue.indexOf(track, index + 1);
     if (at < 0) at = queue.findIndex((t, i) => i > index && t.id === track.id);

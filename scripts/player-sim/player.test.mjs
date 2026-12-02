@@ -257,6 +257,46 @@ test("giving up after repeated audio-service crashes pauses the element (no infi
 });
 
 
+test("a manual pick right after a failed track survives the auto-skip that was armed for the failure", async () => {
+  // heard: one track failed and the app moved on by itself; the track I picked a moment later was skipped too
+  const pending = new Map();
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  let nextTimer = 1;
+  // the auto-skip arms a 1200 ms timer; capture those (they must be cancelled) and keep every short timer real
+  globalThis.setTimeout = (fn, ms, ...args) => {
+    if (ms >= 600) {
+      const id = nextTimer++;
+      pending.set(id, { fn, ms, args });
+      return id;
+    }
+    return realSetTimeout(fn, ms, ...args);
+  };
+  globalThis.clearTimeout = (id) => {
+    if (pending.delete(id)) return;
+    return realClearTimeout(id);
+  };
+  try {
+    handlers["data:stream"] = (id) => (id === 1 ? Promise.reject({ code: "unavailable" }) : stream(id));
+    const streamsBefore = streamsOf(2);
+    player.playFrom([T(1), T(2), T(3)], 0, { kind: "static" });
+    await flush();
+    assert.equal(usePlayer.getState().status, "error");
+    assert.equal(pending.size, 1, "the failed track armed its auto-skip");
+    player.jumpTo(2);
+    await flush();
+    playing().meta(200);
+    assert.equal(pending.size, 0, "the auto-skip must not outlive the manual pick it would undo");
+    const s = usePlayer.getState();
+    assert.equal(s.queue[s.index].id, 3, "the picked track stays the current one");
+    assert.equal(streamsOf(2), streamsBefore, "the skipped-over track must not be fetched by the stale timer");
+  } finally {
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+    handlers["data:stream"] = stream;
+  }
+});
+
 test("Retry after giving up with the equalizer on starts the track again instead of hanging on loading", async () => {
   // heard: the audio service died a few times, Retry was pressed — and the player sat on loading forever
   const realNow = performance.now.bind(performance);
