@@ -23,8 +23,9 @@ export const STUDIO_ICONS: Record<string, { fill?: string; stroke?: string }> = 
   plus: { stroke: "M12 5v14M5 12h14" },
   playNext: { stroke: "M4 6.5h12M4 12h8M4 17.5h8M18 13v7M14.5 16.5h7" },
   // a collection tile with a plus: "Add to playlist" by the player's ♥. Deliberately not another list of rows —
-  // playNext/queue already mean "the queue" and the two must not read as the same action.
-  playlistAdd: { stroke: `${rect(4, 5, 16, 14, 1.5)}M12 9v6M9 12h6` },
+  // playNext/queue already mean "the queue" and the two must not read as the same action. The tile is roomy and
+  // the plus long enough that the two strokes stay apart down to 16 px (checked on a 16–24 px render).
+  playlistAdd: { stroke: `${rect(3.5, 4.5, 17, 15, 2)}M12 8.5v7M8.5 12h7` },
   chevronDown: { stroke: "m6 9.5 6 6 6-6" },
   close: { stroke: "M6 6l12 12M18 6 6 18" },
   minimize: { stroke: "M5 12h14" },

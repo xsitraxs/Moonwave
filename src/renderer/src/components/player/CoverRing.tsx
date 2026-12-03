@@ -87,7 +87,9 @@ export default function CoverRing({ size }: { size: number }) {
       for (let i = 0; i < LINES; i++) {
         const m = Math.abs(((i / LINES) * 2 + 1) % 2 - 1);
         const v = levels[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.8))]!;
-        const [px, py, nx, ny] = outlinePoint(i / LINES, (pad - 4) * scale, (pad - 4) * scale, (size + 8) * scale, (size + 8) * scale, 8 * scale);
+        // the track is the cover's outline (radius 7 px, --r2) offset by the 4 px gap: a rounded square grown by
+        // that gap has the radius 7 + 4, so every ray starts exactly 4 px from the cover — corners included
+        const [px, py, nx, ny] = outlinePoint(i / LINES, (pad - 4) * scale, (pad - 4) * scale, (size + 8) * scale, (size + 8) * scale, 11 * scale);
         const len = Math.min(9, 1 + v * v * 8) * scale;
         g.strokeStyle = v > 0.55 ? `rgba(${accent}, 0.9)` : `rgba(255,255,255,${0.12 + v * 0.35})`;
         g.beginPath();

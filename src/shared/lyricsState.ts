@@ -18,3 +18,17 @@ export function lyricsPhase(l: Lyrics | null | undefined, pending: boolean, erro
   if (l?.instrumental) return "instrumental";
   return "empty";
 }
+
+/** The actions the empty/error card offers, in display order. */
+export type LyricsEmptyAction = "retry" | "search" | "own";
+
+/**
+ * What the empty/error card must always offer, decided here and drawn by the panel: a failed load keeps its
+ * «Try again» next to the ways forward, an instrumental (possibly a false one) keeps «Find lyrics» so the words can
+ * be searched by hand, and every dead end keeps «Paste your own text». No phase may leave the card without a way out.
+ */
+export function lyricsEmptyActions(phase: Exclude<LyricsPhase, "loading" | "ready">): LyricsEmptyAction[] {
+  if (phase === "error") return ["retry", "search", "own"];
+  // instrumental and plain empty: the search stays one click away (an instrumental can be mislabelled)
+  return ["search", "own"];
+}

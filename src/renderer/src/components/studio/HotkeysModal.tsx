@@ -45,6 +45,7 @@ export default function HotkeysModal() {
   const rows: { keys: string[]; label: string }[] = [
     { keys: ["Space"], label: `${t.play} / ${t.pause}` },
     { keys: ["←", "→"], label: t.hkSeek },
+    { keys: ["1", "2", "3"], label: t.hkFullTabs },
     { keys: ["Ctrl", "F"], label: t.hkSearch },
     { keys: ["Ctrl", "K"], label: t.hkSearch },
     { keys: ["Ctrl", "P"], label: t.hkCommandPalette },
