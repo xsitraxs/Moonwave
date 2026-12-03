@@ -1,14 +1,15 @@
-import { useMemo, useState } from "react";
-import { artwork, type QueueSource } from "@shared/types";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { type QueueSource } from "@shared/types";
 import { usePlaylist, usePlaylistTracks } from "@/api/queries";
 import { DjStartPlaylistButton } from "@/components/dj/bits";
 import PlaylistEditor from "@/components/playlists/PlaylistEditor";
 import ListFilter, { useListFilter } from "@/components/tracks/ListFilter";
 import TrackList from "@/components/tracks/TrackList";
 import { MarkerButton, PaperButton } from "@/components/ui/Buttons";
-import Icon from "@/components/ui/Icon";
+import Icon, { type IconName } from "@/components/ui/Icon";
 import { Screen } from "@/components/ui/Screen";
-import { EmptyState, ErrorState, Loading } from "@/components/ui/States";
+import { EmptyState, ErrorState, TrackListSkeleton } from "@/components/ui/States";
+import { BigCover } from "@/components/ui/BigCover";
 import { useT } from "@/i18n";
 import { ask } from "@/state/dialog";
 import { useDj } from "@/state/dj";
@@ -23,6 +24,79 @@ import { player } from "@/state/player";
 import { room, useRoom } from "@/state/room";
 import { useSocial } from "@/state/social";
 
+type MoreItem = { icon: IconName; label: string; danger?: boolean; disabled?: boolean; run: () => void };
+
+/**
+ * The playlist header's "⋯": the secondary commands in one float card, so the action row stays a single line even
+ * when the page has an edit, a copy, a send and a delete to offer. Escape closes it and hands the focus back to the
+ * trigger; the arrows walk the items; a click outside closes it (the same contract as the player's popovers).
+ */
+function MoreMenu({ items, label }: { items: MoreItem[]; label: string }) {
+  const [open, setOpen] = useState(false);
+  const box = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+  useEffect(() => {
+    if (!open) return;
+    const onDown = (e: PointerEvent) => !box.current?.contains(e.target as Node) && setOpen(false);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        trigger.current?.focus();
+      } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {
+        e.preventDefault();
+        const buttons = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
+        if (!buttons.length) return;
+        const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
+        const next = e.key === "ArrowDown" ? at + 1 : at - 1;
+        buttons[(next + buttons.length) % buttons.length]?.focus();
+      }
+    };
+    window.addEventListener("pointerdown", onDown, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("pointerdown", onDown, true);
+      window.removeEventListener("keydown", onKey);
+    };
+  }, [open]);
+  return (
+    <div ref={box} className="relative">
+      <button
+        ref={trigger}
+        type="button"
+        className="s-btn !w-8 !px-0"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-label={label}
+        title={label}
+        onClick={() => setOpen((o) => !o)}
+      >
+        <Icon name="more" size={16} />
+      </button>
+      {open && (
+        <div ref={menu} role="menu" aria-label={label} className="s-pop s-glass !absolute right-0 top-full mt-1.5 w-60">
+          {items.map((item) => (
+            <button
+              key={item.label}
+              type="button"
+              role="menuitem"
+              disabled={item.disabled}
+              className={`s-opt ${item.danger ? "danger" : ""}`}
+              onClick={() => {
+                setOpen(false);
+                item.run();
+              }}
+            >
+              <Icon name={item.icon} size={16} />
+              <span className="min-w-0 flex-1 truncate">{item.label}</span>
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
 export default function Playlist({ id }: { id: string }) {
   const t = useT();
   const go = useNav((s) => s.go);
@@ -34,6 +108,7 @@ export default function Playlist({ id }: { id: string }) {
   const f = useListFilter(`playlist:${id}`, tracks, source, { hasMore: !!q.hasNextPage, loadingMore: q.isFetchingNextPage, loadMore: () => void q.fetchNextPage() });
   const p = meta.data;
   const pinned = useSettings((s) => s.pinnedPlaylists.some((x) => x.id === id));
+  const studio = useSettings((s) => s.prefs.look.design === "studio");
   const firstPlayable = Math.max(0, f.tracks.findIndex((x) => x.playability === "ok" || x.playability === "preview"));
   const toast = useUi((s) => s.showToast);
   const [editing, setEditing] = useState(false);
@@ -82,18 +157,36 @@ export default function Playlist({ id }: { id: string }) {
     }
   };
 
+  // the DJ session starts from here on both designs; only where it sits differs (studio: in the action row)
+  const djDone = (ok: boolean) => {
+    if (ok) {
+      useNav.getState().open("dj", { name: "dj" });
+      return;
+    }
+    // the start failed here (not stopped elsewhere): say so where the person is
+    const st = useDj.getState().status;
+    if (st === "error") toast(t.djError);
+    else if (st === "empty" && p) toast(t.djPlaylistEmpty(p.title));
+  };
+
+  // the studio header groups the commands that do not fit the one-line hierarchy: edit, copy, room, send, the site,
+  // and the delete — last, in the danger style
+  const moreItems: MoreItem[] = [
+    ...(own && !editing ? [{ icon: "brush" as IconName, label: t.editPlaylist, run: () => setEditing(true) }] : []),
+    ...(p && !own ? [{ icon: "copy" as IconName, label: t.copyToMine, disabled: busy || !p.trackCount, run: () => void copy() }] : []),
+    ...(member && !editing ? [{ icon: "users" as IconName, label: t.roomSuggestList, disabled: !f.tracks.length, run: () => void room.suggestList(f.tracks, f.source).catch(() => toast(t.roomFailed)) }] : []),
+    ...(p && local && joined && !editing ? [{ icon: "send" as IconName, label: t.sendToFriends, run: () => openSendPlaylist(p) }] : []),
+    ...(p?.permalinkUrl ? [{ icon: "external" as IconName, label: t.openOnSoundCloud, run: () => void call("shell:open", p.permalinkUrl) }] : []),
+    ...(own && !editing ? [{ icon: "close" as IconName, label: t.deletePlaylist, danger: true, run: () => void remove() }] : []),
+  ];
+
   return (
     <Screen label={p?.title ?? t.playlist}>
       {meta.isError && !p ? (
         <ErrorState error={meta.error} onRetry={() => void meta.refetch()} />
       ) : (
         <header className="mb-6 flex items-end gap-6">
-          <div className="paper-fill tape relative h-44 w-44 shrink-0 -rotate-2 rounded-md p-2">
-            <div className="card-frame" aria-hidden="true" />
-            <div className="h-full w-full overflow-hidden rounded-sm bg-[var(--sky)]">
-              {p?.artworkUrl && <img src={artwork(p.artworkUrl, "t500x500") ?? undefined} alt="" className="h-full w-full object-cover" draggable={false} />}
-            </div>
-          </div>
+          <BigCover url={p?.artworkUrl ?? null} size="h-44 w-44" />
           <div className="min-w-0 pb-1">
             <div className="font-type text-xs uppercase tracking-[0.2em] text-muted">
               {p?.isAlbum ? t.album : t.playlist}
@@ -120,84 +213,94 @@ export default function Playlist({ id }: { id: string }) {
                 )}
               </div>
             )}
-            <div className="mt-4 flex flex-wrap gap-3">
-              <MarkerButton disabled={!f.tracks.length} onClick={() => player.playFrom(f.tracks, firstPlayable, f.source)}>
-                <Icon name="play" size={18} /> {t.playAll}
-              </MarkerButton>
-              <PaperButton disabled={!f.tracks.length} onClick={() => player.shuffleFrom(f.tracks, f.source)}>
-                <Icon name="shuffle" size={18} /> {t.shuffleAll}
-              </PaperButton>
-              {p && !local && (
-                <PaperButton aria-pressed={like.liked} title={like.liked ? t.unlike : t.like} onClick={() => void toggleLike()}>
-                  <Icon name="heart" size={16} filled={like.liked} /> {like.liked ? t.liked : t.like}
+            {studio ? (
+              /* one compact hierarchy: the primary play, then the secondary commands, then the rest behind "⋯" */
+              <div className="mt-4 flex flex-wrap items-center gap-2">
+                <button type="button" className="s-btn pri" disabled={!f.tracks.length} onClick={() => player.playFrom(f.tracks, firstPlayable, f.source)}>
+                  <Icon name="play" size={15} /> {t.playAll}
+                </button>
+                <button type="button" className="s-btn" disabled={!f.tracks.length} onClick={() => player.shuffleFrom(f.tracks, f.source)}>
+                  <Icon name="shuffle" size={15} /> {t.shuffleAll}
+                </button>
+                {p && !local && (
+                  <button type="button" className={`s-btn ${like.liked ? "on" : ""}`} aria-pressed={like.liked} title={like.liked ? t.unlike : t.like} onClick={() => void toggleLike()}>
+                    <Icon name="heart" size={15} filled={like.liked} /> {like.liked ? t.liked : t.like}
+                  </button>
+                )}
+                {p && (
+                  <button type="button" className={`s-btn ${pinned ? "on" : ""}`} aria-pressed={pinned} onClick={() => togglePin(p)}>
+                    {pinned ? t.unpin : t.pin}
+                  </button>
+                )}
+                {p && <DjStartPlaylistButton id={id} title={p.title} trackCount={p.trackCount} onDone={djDone} />}
+                {moreItems.length > 0 && <MoreMenu items={moreItems} label={t.moreActions} />}
+              </div>
+            ) : (
+              <div className="mt-4 flex flex-wrap gap-3">
+                <MarkerButton disabled={!f.tracks.length} onClick={() => player.playFrom(f.tracks, firstPlayable, f.source)}>
+                  <Icon name="play" size={18} /> {t.playAll}
+                </MarkerButton>
+                <PaperButton disabled={!f.tracks.length} onClick={() => player.shuffleFrom(f.tracks, f.source)}>
+                  <Icon name="shuffle" size={18} /> {t.shuffleAll}
                 </PaperButton>
-              )}
-              {p && (
-                <PaperButton aria-pressed={pinned} onClick={() => togglePin(p)}>
-                  {pinned ? t.unpin : t.pin}
-                </PaperButton>
-              )}
-              {own && !editing && (
-                <PaperButton disabled={busy} onClick={() => setEditing(true)}>
-                  <Icon name="brush" size={16} /> {t.editPlaylist}
-                </PaperButton>
-              )}
-              {p && !own && (
-                <PaperButton disabled={busy || !p.trackCount} onClick={() => void copy()}>
-                  <Icon name="copy" size={16} /> {t.copyToMine}
-                </PaperButton>
-              )}
-              {member && !editing && (
-                <PaperButton disabled={!f.tracks.length} onClick={() => void room.suggestList(f.tracks, f.source).catch(() => toast(t.roomFailed))}>
-                  <Icon name="users" size={16} /> {t.roomSuggestList}
-                </PaperButton>
-              )}
-              {p && local && joined && !editing && (
-                <PaperButton disabled={!p.trackCount} onClick={() => openSendPlaylist(p)}>
-                  <Icon name="send" size={16} /> {t.sendToFriends}
-                </PaperButton>
-              )}
-              {own && !editing && (
-                <PaperButton disabled={busy} aria-label={t.deletePlaylist} title={t.deletePlaylist} onClick={() => void remove()}>
-                  <Icon name="close" size={16} />
-                </PaperButton>
-              )}
-              {p?.permalinkUrl && (
-                <PaperButton aria-label={t.openOnSoundCloud} title={t.openOnSoundCloud} onClick={() => void call("shell:open", p.permalinkUrl)}>
-                  <Icon name="external" size={18} />
-                </PaperButton>
-              )}
-            </div>
+                {p && !local && (
+                  <PaperButton aria-pressed={like.liked} title={like.liked ? t.unlike : t.like} onClick={() => void toggleLike()}>
+                    <Icon name="heart" size={16} filled={like.liked} /> {like.liked ? t.liked : t.like}
+                  </PaperButton>
+                )}
+                {p && (
+                  <PaperButton aria-pressed={pinned} onClick={() => togglePin(p)}>
+                    {pinned ? t.unpin : t.pin}
+                  </PaperButton>
+                )}
+                {own && !editing && (
+                  <PaperButton disabled={busy} onClick={() => setEditing(true)}>
+                    <Icon name="brush" size={16} /> {t.editPlaylist}
+                  </PaperButton>
+                )}
+                {p && !own && (
+                  <PaperButton disabled={busy || !p.trackCount} onClick={() => void copy()}>
+                    <Icon name="copy" size={16} /> {t.copyToMine}
+                  </PaperButton>
+                )}
+                {member && !editing && (
+                  <PaperButton disabled={!f.tracks.length} onClick={() => void room.suggestList(f.tracks, f.source).catch(() => toast(t.roomFailed))}>
+                    <Icon name="users" size={16} /> {t.roomSuggestList}
+                  </PaperButton>
+                )}
+                {p && local && joined && !editing && (
+                  <PaperButton disabled={!p.trackCount} onClick={() => openSendPlaylist(p)}>
+                    <Icon name="send" size={16} /> {t.sendToFriends}
+                  </PaperButton>
+                )}
+                {own && !editing && (
+                  <PaperButton disabled={busy} aria-label={t.deletePlaylist} title={t.deletePlaylist} onClick={() => void remove()}>
+                    <Icon name="close" size={16} />
+                  </PaperButton>
+                )}
+                {p?.permalinkUrl && (
+                  <PaperButton aria-label={t.openOnSoundCloud} title={t.openOnSoundCloud} onClick={() => void call("shell:open", p.permalinkUrl)}>
+                    <Icon name="external" size={18} />
+                  </PaperButton>
+                )}
+              </div>
+            )}
           </div>
         </header>
       )}
-      {p && (
+      {p && !studio && (
         <div className="mb-4">
-          <DjStartPlaylistButton
-            id={id}
-            title={p.title}
-            trackCount={p.trackCount}
-            onDone={(ok) => {
-              if (ok) {
-                useNav.getState().open("dj", { name: "dj" });
-                return;
-              }
-              // the start failed here (not stopped elsewhere): say so where the person is
-              const st = useDj.getState().status;
-              if (st === "error") toast(t.djError);
-              else if (st === "empty") toast(t.djPlaylistEmpty(p.title));
-            }}
-          />
+          <DjStartPlaylistButton id={id} title={p.title} trackCount={p.trackCount} onDone={djDone} />
         </div>
       )}
       {editing && p ? (
         <PlaylistEditor playlist={p} onDone={() => setEditing(false)} />
       ) : q.isPending ? (
-        <Loading />
+        <TrackListSkeleton />
       ) : q.isError && !tracks.length ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : !tracks.length ? (
-        <EmptyState caption={own ? t.playlistEmpty : t.emptyPlaylists} />
+        <EmptyState caption={t.playlistEmptyTitle} hint={t.playlistEmptyHint} icon="playlistAdd" />
       ) : (
         <>
       <ListFilter f={f} playlist />

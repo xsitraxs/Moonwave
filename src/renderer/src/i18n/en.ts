@@ -251,6 +251,8 @@ export const en = {
   editPlaylist: "Edit",
   editPlaylistHint: "Drag a track to move it, × takes it out. Nothing changes until you save.",
   playlistEmpty: "No tracks yet — add some with “Add to playlist” in a track's menu.",
+  playlistEmptyTitle: "No tracks yet",
+  playlistEmptyHint: "Add some with “Add to playlist” in a track's menu.",
   trackUnavailable: "Track not available",
   moveUp: "Move up",
   removeFromPlaylist: "Remove from this playlist",

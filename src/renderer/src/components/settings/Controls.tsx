@@ -1,4 +1,5 @@
 import type { CSSProperties, ReactNode } from "react";
+import { useSettings } from "@/state/settings";
 
 /**
  * A settings group: a heading and its rows on a dark card, so they stay readable over the stipple and the drifting
@@ -50,8 +51,9 @@ export function Toggle({ on, onChange, label, disabled = false, id }: { on: bool
   );
 }
 
-/** Pick one of a few: torn paper chips (the active one glows). */
+/** Pick one of a few: torn paper chips (the active one glows); in studio, clean chips — no torn edge. */
 export function Choice<T extends string>({ value, options, onChange, label }: { value: T; options: [T, string][]; onChange: (v: T) => void; label: string }) {
+  const studio = useSettings((s) => s.prefs.look.design === "studio");
   return (
     <div role="radiogroup" aria-label={label} className="flex flex-wrap gap-1.5">
       {options.map(([v, text]) => (
@@ -61,7 +63,7 @@ export function Choice<T extends string>({ value, options, onChange, label }: { 
           role="radio"
           aria-checked={value === v}
           onClick={() => onChange(v)}
-          className={`torn px-3 py-1 text-sm transition-colors motion-color ${value === v ? "marker-fill font-semibold" : "paper-fill text-muted hover:text-text"}`}
+          className={`${studio ? "" : "torn "}px-3 py-1 text-sm transition-colors motion-color ${value === v ? "marker-fill font-semibold" : "paper-fill text-muted hover:text-text"}`}
         >
           {text}
         </button>

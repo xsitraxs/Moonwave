@@ -68,11 +68,14 @@ function Keywords() {
     <div className="rounded-md px-3 py-2.5">
       <div className="font-medium text-text">{t.hiddenKeywords}</div>
       <div className="mt-0.5 text-sm text-muted">{t.hiddenKeywordsHint}</div>
-      <form onSubmit={add} className="mt-2 flex max-w-md gap-2">
-        <label className="field sketch sketch-thin paper-fill flex flex-1 rounded-md">
-          <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t.addKeyword} aria-label={t.addKeyword} className="min-w-0 flex-1 px-3 py-1.5 text-sm text-text placeholder:text-muted/70" />
+      {/* the field and the button share one height (32 px, like the chips below): one straight line, no step */}
+      <form onSubmit={add} className="mt-2 flex max-w-md items-stretch gap-2">
+        <label className="field sketch sketch-thin paper-fill flex h-8 flex-1 items-center rounded-md">
+          <input value={text} onChange={(e) => setText(e.target.value)} placeholder={t.addKeyword} aria-label={t.addKeyword} className="h-full min-w-0 flex-1 px-3 text-sm text-text placeholder:text-muted/70" />
         </label>
-        <PaperButton type="submit">{t.add}</PaperButton>
+        <PaperButton type="submit" className="h-8">
+          {t.add}
+        </PaperButton>
       </form>
       {words.length > 0 && (
         <div className="mt-3 flex flex-wrap gap-2">
