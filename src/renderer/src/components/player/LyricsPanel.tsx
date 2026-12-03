@@ -85,7 +85,8 @@ export function LyricsEmptyState({
     <div className="flex h-full min-h-40 flex-col items-center justify-center px-6 py-8 text-center">
       <div role="status" className="flex flex-col items-center">
         <span className="mb-4 grid h-12 w-12 place-items-center rounded-full border border-[var(--s-line)] bg-white/[0.04] text-[var(--s-dim)]">
-          <Icon name={phase === "empty" ? "lyrics" : "search"} size={22} />
+          {/* the mark says what happened: no words yet, a silent record, or a dropped connection — not a magnifier */}
+          <Icon name={phase === "empty" ? "lyrics" : phase === "instrumental" ? "disc" : "block"} size={22} />
         </span>
         <p className="text-lg font-semibold text-white/95">{title}</p>
         <p className="mt-2 max-w-[44ch] text-sm leading-relaxed text-white/70" style={{ textWrap: "balance" }}>
@@ -96,12 +97,14 @@ export function LyricsEmptyState({
         {lyricsEmptyActions(phase).map((a) =>
           a === "retry" ? (
             onRetry ? (
-              <button key={a} type="button" className="s-btn" onClick={onRetry}>
+              /* a dropped connection is fixed by trying again — that is the primary way out; the others keep the
+                 search one click away */
+              <button key={a} type="button" className={phase === "error" ? "s-btn pri" : "s-btn"} onClick={onRetry}>
                 {t.tryAgain}
               </button>
             ) : null
           ) : a === "search" ? (
-            <button key={a} type="button" ref={searchRef} className="s-btn pri" onClick={onSearch}>
+            <button key={a} type="button" ref={searchRef} className={phase === "error" ? "s-btn" : "s-btn pri"} onClick={onSearch}>
               <Icon name="search" size={15} />
               {t.lyricsFind}
             </button>
@@ -702,7 +705,7 @@ export function ManualSearch({ track, onDone, autoSearch = false, initialOwn = f
       }
     }}>
       <p className="mb-3 text-sm text-text">{t.lyricsTrackDuration}: <b className="tabular-nums">{duration(track.durationMs)}</b></p>
-      <form onSubmit={search} className="flex flex-wrap gap-2" data-keys-own>
+      <form onSubmit={search} className="lyrics-search-row flex flex-wrap gap-2" data-keys-own>
         <label className="field sketch sketch-thin paper-fill flex min-w-0 flex-1 rounded-md">
           <input autoFocus={!initialOwn} value={text} onChange={(e) => setText(e.target.value)} aria-label={t.lyricsSearch} placeholder={t.lyricsSearchHint} className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-text placeholder:text-muted/70" />
         </label>

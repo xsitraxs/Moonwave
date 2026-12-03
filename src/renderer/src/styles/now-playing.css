@@ -47,10 +47,22 @@
 /* The row stays marked from its timestamp to the next one, independently of the word sweep. */
 .np-line[aria-current="true"],
 .lyrics-panel-line[aria-current="true"] {
+  position: relative;
   background-color: rgb(255 255 255 / 0.13);
-  box-shadow: inset 3px 0 var(--glow, #fff);
   color: #fff;
   font-weight: 700;
+}
+/* the marker bar is its own straight stroke: an inset box-shadow followed the row's rounded corners and bent */
+.np-line[aria-current="true"]::before,
+.lyrics-panel-line[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--glow, #fff);
 }
 @media (forced-colors: active) {
   .np-line[aria-current="true"],
@@ -234,4 +246,15 @@ html[data-design="studio"].thin-glass .lyrics-stage {
   color: var(--text);
   border-color: var(--s-line2);
   background: rgba(var(--glass-rgb), 0.88);
+}
+
+/* the manual lyrics search row: the field, the search key and Cancel share one 34 px height, and the field's own
+   border is the only focus frame — the global outline + glow would double it */
+.lyrics-search-row > label,
+.lyrics-search-row .s-btn {
+  height: 34px;
+}
+.lyrics-search-row input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }

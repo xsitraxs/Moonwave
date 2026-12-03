@@ -97,7 +97,10 @@ const Halo = memo(function Halo({ track, size, bottomReach }: { track: Track; si
       g.lineCap = "round";
       const corner = (COVER_R + gap) * s;
       for (let i = 0; i < n; i++) {
-        const m = Math.abs((((i / n) * 2 + 1) % 2) - 1);
+        // the envelope is phase-shifted a quarter turn so its zero meets the top centre and its peak the bottom
+        // centre: it mirrors across the cover's vertical axis, and the left and right sides of the crown read as
+        // mirror images instead of a loud top-left / quiet bottom-right diagonal
+        const m = Math.abs((((i / n - 0.125) * 2 + 1) % 2) - 1);
         const v = lv[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.85))]!;
         const [px, py, nx, ny] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, corner);
         // below the cover the rays ease in to `bottomReach` (the title buffer minus the air kept for peak bass):
@@ -668,9 +671,9 @@ const Words = memo(function Words({
   );
 });
 
-const TABS: { id: FullTab; icon: "lyrics" | "playNext" | "wave" }[] = [
+const TABS: { id: FullTab; icon: "lyrics" | "queue" | "wave" }[] = [
   { id: "lyrics", icon: "lyrics" },
-  { id: "queue", icon: "playNext" },
+  { id: "queue", icon: "queue" },
   { id: "visualizer", icon: "wave" },
 ];
 
@@ -929,7 +932,7 @@ function StudioFull() {
               title={t.nextUpTitle(nextTrack.title)}
               aria-label={t.nextUpTitle(nextTrack.title)}
             >
-              <Icon name="playNext" size={13} className="shrink-0" />
+              <Icon name="queue" size={13} className="shrink-0" />
               <span className="shrink-0">{t.upNext}:</span>
               <b className="min-w-0 truncate font-semibold text-text">{nextTrack.title}</b>
             </button>

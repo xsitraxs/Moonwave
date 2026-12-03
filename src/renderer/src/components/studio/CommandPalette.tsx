@@ -79,7 +79,7 @@ export default function CommandPalette() {
         id: "act-queue",
         label: t.queue,
         keywords: "queue очередь toggle",
-        icon: "playNext",
+        icon: "queue",
         run: () => useUi.getState().toggleSideQueue(),
       },
       {

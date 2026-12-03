@@ -61,9 +61,10 @@ export function spectrum(node: AnalyserNode, buf: Uint8Array<ArrayBuffer>, out: 
 }
 
 /**
- * Thin spectrum lines standing out of the small cover's outline in the player bar (studio design): the lows at the
- * bottom, the highs at the top, the same on both sides; the loud ones take the accent. 30 frames a second, only while
- * music plays and the window is in front; otherwise it is cleared.
+ * Thin spectrum lines standing out of the small cover's outline in the player bar (studio design): the band envelope
+ * mirrors across the cover's vertical axis (phase shifted a quarter turn, zero at the top centre), so the left and
+ * the right side read the same; the loud ones take the accent. 30 frames a second, only while music plays and the
+ * window is in front; otherwise it is cleared.
  */
 export default function CoverRing({ size }: { size: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);
@@ -85,7 +86,7 @@ export default function CoverRing({ size }: { size: number }) {
       const accent = accentRgbNow();
       g.lineWidth = 1.4 * scale;
       for (let i = 0; i < LINES; i++) {
-        const m = Math.abs(((i / LINES) * 2 + 1) % 2 - 1);
+        const m = Math.abs(((i / LINES - 0.125) * 2 + 1) % 2 - 1);
         const v = levels[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.8))]!;
         // the track is the cover's outline (radius 7 px, --r2) offset by the 4 px gap: a rounded square grown by
         // that gap has the radius 7 + 4, so every ray starts exactly 4 px from the cover — corners included
