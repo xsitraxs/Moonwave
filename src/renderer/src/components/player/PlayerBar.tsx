@@ -77,6 +77,42 @@ export function AddToPlaylistButton({ track }: { track: Track }) {
   return <IconButton icon="playlistAdd" label={t.addToPlaylist} onClick={() => openPicker(track)} />;
 }
 
+/**
+ * The compact "alternative upload" mark for the full screen stage: a protected track plays from another upload, and
+ * the pill says so under the artist — one click switches to the next upload found, without leaving the player.
+ * Renders nothing while the track's own sound plays.
+ */
+export function AlternateUploadPill({ track, sound, className = "" }: { track: Track; sound: Track | null; className?: string }) {
+  const t = useT();
+  const toast = useUi((s) => s.showToast);
+  const [busy, setBusy] = useState(false);
+  if (!sound || sound.id === track.id) return null;
+  const swap = () => {
+    setBusy(true);
+    void player
+      .tryAnotherVersion()
+      .then((r) => toast(r ? t.nowFromUpload(r.upload.user.username, r.at, r.of) : t.noOtherUpload))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <button
+      type="button"
+      onClick={swap}
+      disabled={busy}
+      title={t.tryAnother}
+      aria-label={t.tryAnother}
+      className={`np-alt s-tip mt-1.5 flex w-fit max-w-full items-center gap-1.5 self-start rounded-full border border-[var(--s-line2)] bg-white/[0.05] py-0.5 pl-1 pr-2 text-[11px] text-[var(--s-dim)] transition-colors motion-color hover:border-glow/60 hover:text-text disabled:opacity-60 ${className}`}
+    >
+      <span aria-hidden="true" className="shrink-0 rounded-full bg-white/[0.08] px-1.5 py-px font-type text-[9px] font-semibold tracking-[0.08em] text-glow">
+        {t.altUpload}
+      </span>
+      <span className="min-w-0 truncate">{t.viaUpload(sound.user.username)}</span>
+      <Icon name="shuffle" size={11} className="shrink-0" />
+      <span className="shrink-0">{busy ? t.findingUpload : t.anotherUpload}</span>
+    </button>
+  );
+}
+
 export function PlayButton() {
   const t = useT();
   const status = usePlayer((s) => s.status);

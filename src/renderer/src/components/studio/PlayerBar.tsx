@@ -14,6 +14,7 @@ import { useSocial } from "@/state/social";
 import { useUi } from "@/state/ui";
 import CoverRing from "../player/CoverRing";
 import SleepTimer from "../player/SleepTimer";
+import TrackTitle from "../player/TrackTitle";
 import Waveform from "../player/Waveform";
 import Icon, { type IconName } from "../ui/Icon";
 
@@ -203,24 +204,8 @@ function Volume() {
   );
 }
 
-function TrackTitle({ title, onClick }: { title: string; onClick: () => void }) {
-  const box = useRef<HTMLButtonElement>(null);
-  const text = useRef<HTMLSpanElement>(null);
-  const [overflow, setOverflow] = useState(0);
-  useEffect(() => {
-    const measure = () => setOverflow(Math.max(0, (text.current?.scrollWidth ?? 0) - (box.current?.clientWidth ?? 0)));
-    measure();
-    const observer = new ResizeObserver(measure);
-    if (box.current) observer.observe(box.current);
-    if (text.current) observer.observe(text.current);
-    return () => observer.disconnect();
-  }, [title]);
-  return (
-    <button ref={box} type="button" onClick={onClick} title={title} className={`s-track-title block max-w-full overflow-hidden text-left text-[15px] font-semibold leading-snug text-text hover:underline ${overflow > 0 ? "s-track-title-overflow" : ""}`} style={{ "--title-overflow": `${overflow}px` } as CSSProperties}>
-      <span ref={text}>{title}</span>
-    </button>
-  );
-}
+
+
 
 /** Studio player: always-visible transport & progress bar, reviving last played track in idle state. */
 export default function StudioPlayerBar() {
@@ -283,7 +268,7 @@ export default function StudioPlayerBar() {
               </span>
             </button>
             <div className={`min-w-0 flex-1 ${isIdleLast ? "opacity-65" : ""}`}>
-              <TrackTitle title={displayTrack.title} onClick={() => go({ name: "track", id: displayTrack.id })} />
+              <TrackTitle title={displayTrack.title} onClick={() => go({ name: "track", id: displayTrack.id })} className="text-[15px] leading-snug" />
               <button type="button" onClick={() => go({ name: "profile", userId: displayTrack.user.id })} className="mt-0.5 block max-w-full truncate text-left text-[13px] font-normal text-muted hover:text-text hover:underline">
                 {displayTrack.artist}
               </button>
@@ -365,7 +350,7 @@ export default function StudioPlayerBar() {
                 openFull();
               }}
             />
-            <Btn icon="playNext" label={t.queue} on={sideQueue} alwaysPressed expanded={sideQueue} controls="studio-queue" queueToggle onClick={toggleSideQueue} />
+            <Btn icon="queue" label={t.queue} on={sideQueue} alwaysPressed expanded={sideQueue} controls="studio-queue" queueToggle onClick={toggleSideQueue} />
           </div>
           <span className="s-player-sep" aria-hidden="true" />
           <div className="s-player-group">

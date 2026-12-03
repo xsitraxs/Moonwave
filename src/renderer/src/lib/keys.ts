@@ -4,6 +4,7 @@ import { player, usePlayer } from "@/state/player";
 import { useUi } from "@/state/ui";
 import { openLink } from "./links";
 import { call } from "./sky";
+import { fullTabShortcut } from "./fullTabs";
 
 /**
  * Shortcuts inside the window: Space plays / pauses, ← / → jump 5 s, Ctrl+F goes to search, Ctrl+L opens the
@@ -60,6 +61,29 @@ export function initKeys() {
       return;
     }
     if (useUi.getState().hotkeysOpen || useUi.getState().commandPaletteOpen) return;
+    // full screen player: 1 / 2 / 3 switch its tabs (lyrics / queue / visualizer) — never while typing, with a
+    // dialog, the lyrics search, TapSync or a modifier on top
+    const ui = useUi.getState();
+    const tab = fullTabShortcut(e.key, {
+      fullOpen: ui.fullOpen,
+      typing: !!document.activeElement?.closest?.('input, textarea, select, [contenteditable="true"]'),
+      overlay:
+        ui.hotkeysOpen ||
+        ui.commandPaletteOpen ||
+        !!document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"], [data-lyrics-search], [data-tap-sync]'),
+      modified: e.ctrlKey || e.altKey || e.metaKey,
+      repeat: e.repeat,
+      defaultPrevented: e.defaultPrevented,
+    });
+    if (tab) {
+      e.preventDefault();
+      ui.setFullTab(tab);
+      // keyboard-driven switch: hand the focus ring to the dock, like a click would
+      if (document.activeElement instanceof HTMLElement && document.activeElement !== document.body) {
+        document.activeElement.blur();
+      }
+      return;
+    }
     if (ctrl && !e.shiftKey && (e.code === "KeyF" || e.code === "KeyL")) {
       e.preventDefault();
       if (e.code === "KeyF") focusSearch();

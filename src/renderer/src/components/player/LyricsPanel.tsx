@@ -3,8 +3,8 @@ import { AnimatePresence, motion, useReducedMotion } from "framer-motion";
 import { enter, exit, shiftPx } from "@/lib/motion";
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type Ref } from "react";
 import { confirmLyricsChoice, lyricsDurationMismatch, lyricsPreview } from "@shared/lyricsChoice";
-import { cleanLyricsQuery } from "@shared/lyricsQuery";
-import { lyricsPhase, type LyricsPhase } from "@shared/lyricsState";
+import { cleanLyricsQuery, searchChips } from "@shared/lyricsQuery";
+import { lyricsEmptyActions, lyricsPhase, type LyricsPhase } from "@shared/lyricsState";
 import { largestMove } from "@shared/fitTiming";
 import type { Lyrics, LyricsHit, SyncRequest, Track } from "@shared/types";
 import { useT } from "@/i18n";
@@ -60,8 +60,10 @@ export function LyricsSource({ lyrics, syncing = false }: { lyrics: Lyrics | nul
 }
 
 /**
- * Nothing to read: a calm mark, one balanced line and the two ways forward. It owns its actions so no empty black
- * footer is left under it, and the buttons sit right below the explanation.
+ * Nothing to read: a calm mark, one balanced line and the ways forward. The actions come from `lyricsEmptyActions`
+ * (shared and unit-tested): a failed load keeps «Try again» beside the search, an instrumental — possibly a false
+ * one — keeps the search one click away, and every dead end keeps «Paste your own text». It owns its actions so no
+ * empty black footer is left under it, and the buttons sit right below the explanation.
  */
 export function LyricsEmptyState({
   phase,
@@ -83,7 +85,8 @@ export function LyricsEmptyState({
     <div className="flex h-full min-h-40 flex-col items-center justify-center px-6 py-8 text-center">
       <div role="status" className="flex flex-col items-center">
         <span className="mb-4 grid h-12 w-12 place-items-center rounded-full border border-[var(--s-line)] bg-white/[0.04] text-[var(--s-dim)]">
-          <Icon name={phase === "empty" ? "lyrics" : "search"} size={22} />
+          {/* the mark says what happened: no words yet, a silent record, or a dropped connection — not a magnifier */}
+          <Icon name={phase === "empty" ? "lyrics" : phase === "instrumental" ? "disc" : "block"} size={22} />
         </span>
         <p className="text-lg font-semibold text-white/95">{title}</p>
         <p className="mt-2 max-w-[44ch] text-sm leading-relaxed text-white/70" style={{ textWrap: "balance" }}>
@@ -91,18 +94,26 @@ export function LyricsEmptyState({
         </p>
       </div>
       <div className="mt-5 flex flex-wrap items-center justify-center gap-2">
-        {phase === "error" && onRetry && (
-          <button type="button" className="s-btn" onClick={onRetry}>
-            {t.tryAgain}
-          </button>
+        {lyricsEmptyActions(phase).map((a) =>
+          a === "retry" ? (
+            onRetry ? (
+              /* a dropped connection is fixed by trying again — that is the primary way out; the others keep the
+                 search one click away */
+              <button key={a} type="button" className={phase === "error" ? "s-btn pri" : "s-btn"} onClick={onRetry}>
+                {t.tryAgain}
+              </button>
+            ) : null
+          ) : a === "search" ? (
+            <button key={a} type="button" ref={searchRef} className={phase === "error" ? "s-btn" : "s-btn pri"} onClick={onSearch}>
+              <Icon name="search" size={15} />
+              {t.lyricsFind}
+            </button>
+          ) : (
+            <button key={a} type="button" className="s-btn" onClick={onOwn}>
+              {t.lyricsOwn}
+            </button>
+          ),
         )}
-        <button type="button" ref={searchRef} className="s-btn pri" onClick={onSearch}>
-          <Icon name="search" size={15} />
-          {t.lyricsFind}
-        </button>
-        <button type="button" className="s-btn" onClick={onOwn}>
-          {t.lyricsOwn}
-        </button>
       </div>
     </div>
   );
@@ -619,9 +630,10 @@ export function ManualSearch({ track, onDone, autoSearch = false, initialOwn = f
   }, []);
   const cancel = () => { mounted.current = false; ++seq.current; onDone(); };
 
-  const search = async (e?: FormEvent) => {
+  // `override` is how the quick chips run a search without waiting for the state to land
+  const search = async (e?: FormEvent, override?: string) => {
     e?.preventDefault();
-    const query = text.trim();
+    const query = (override ?? text).trim();
     if (!query || saving) return;
     const id = ++seq.current;
     setBusy(true);
@@ -681,8 +693,11 @@ export function ManualSearch({ track, onDone, autoSearch = false, initialOwn = f
     }
   };
 
+  // quick chip candidates under the input: the cleaned variants that differ from what is already typed
+  const chips = useMemo(() => searchChips(text, track.artist, track.title), [text, track.artist, track.title]);
+
   return (
-    <div className="px-4 pb-6" onKeyDown={(e) => {
+    <div className="px-4 pb-6" data-lyrics-search onKeyDown={(e) => {
       if (e.key === "Escape" && !e.defaultPrevented) {
         e.preventDefault();
         e.stopPropagation();
@@ -690,7 +705,7 @@ export function ManualSearch({ track, onDone, autoSearch = false, initialOwn = f
       }
     }}>
       <p className="mb-3 text-sm text-text">{t.lyricsTrackDuration}: <b className="tabular-nums">{duration(track.durationMs)}</b></p>
-      <form onSubmit={search} className="flex flex-wrap gap-2" data-keys-own>
+      <form onSubmit={search} className="lyrics-search-row flex flex-wrap gap-2" data-keys-own>
         <label className="field sketch sketch-thin paper-fill flex min-w-0 flex-1 rounded-md">
           <input autoFocus={!initialOwn} value={text} onChange={(e) => setText(e.target.value)} aria-label={t.lyricsSearch} placeholder={t.lyricsSearchHint} className="min-w-0 flex-1 bg-transparent px-2.5 py-1.5 text-sm text-text placeholder:text-muted/70" />
         </label>
@@ -699,6 +714,25 @@ export function ManualSearch({ track, onDone, autoSearch = false, initialOwn = f
         </button>
         <button type="button" onClick={cancel} className="s-btn">{t.cancel}</button>
       </form>
+      {chips.length > 0 && (
+        <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-keys-own data-lyrics-chips>
+          <span className="font-type text-[11px] text-muted">{t.lyricsTryQueries}</span>
+          {chips.map((q) => (
+            <button
+              key={q}
+              type="button"
+              title={q}
+              onClick={() => {
+                setText(q);
+                void search(undefined, q);
+              }}
+              className="max-w-[28ch] truncate rounded-full border border-[var(--s-line2)] px-2.5 py-1 text-[11.5px] text-muted transition-colors motion-color hover:border-glow/60 hover:text-text"
+            >
+              {q}
+            </button>
+          ))}
+        </div>
+      )}
       {busy && <p role="status" className="mt-3 rounded-md border border-[var(--accent)] p-3 text-sm text-text">{t.lyricsSearching}</p>}
       {failed && <div role="status" className="mt-3 text-sm text-text"><p>{t.lyricsOffline}</p><button type="button" className="s-btn mt-2" onClick={() => void (selected ? pick() : search())}>{t.tryAgain}</button></div>}
       {hits?.length === 0 && <p role="status" className="mt-3 text-sm text-text">{t.nothingFound} · {t.lyricsRefine}</p>}

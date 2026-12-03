@@ -1106,6 +1106,10 @@ html[data-activity="blurred"] .s-eq i {
 .s-dock button:hover {
   color: var(--text);
 }
+/* the focus ring stays inside the 34 px keys: an outset ring would leave the dock and touch the card above */
+.s-dock button:focus-visible {
+  outline-offset: -2px;
+}
 .s-dock [role="tab"].on {
   background: rgba(var(--accent-rgb), 0.2);
   color: var(--text);

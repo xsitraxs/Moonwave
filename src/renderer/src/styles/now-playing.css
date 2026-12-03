@@ -47,10 +47,22 @@
 /* The row stays marked from its timestamp to the next one, independently of the word sweep. */
 .np-line[aria-current="true"],
 .lyrics-panel-line[aria-current="true"] {
+  position: relative;
   background-color: rgb(255 255 255 / 0.13);
-  box-shadow: inset 3px 0 var(--glow, #fff);
   color: #fff;
   font-weight: 700;
+}
+/* the marker bar is its own straight stroke: an inset box-shadow followed the row's rounded corners and bent */
+.np-line[aria-current="true"]::before,
+.lyrics-panel-line[aria-current="true"]::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--glow, #fff);
 }
 @media (forced-colors: active) {
   .np-line[aria-current="true"],
@@ -148,7 +160,14 @@ html[data-design="studio"] .lyrics-stage {
   padding: 12px 14px 10px;
   border: 1px solid var(--s-line);
   border-radius: var(--r);
-  background: linear-gradient(to bottom, rgba(var(--glass-rgb), 0.88), rgba(var(--glass-rgb), 0.78));
+  /* The karaoke floor: the stage follows the user's glass setting (Settings → Appearance → panel opacity) but
+     never goes under 0.88/0.78 — far above the 0.56 minimum the words need — so synchronized lines stay readable
+     even at "transparent glass" (10–15 %) over a bright cover. */
+  background: linear-gradient(
+    to bottom,
+    rgba(var(--glass-rgb), max(var(--glass-a), 0.88)),
+    rgba(var(--glass-rgb), max(var(--glass-a), 0.78))
+  );
   backdrop-filter: blur(var(--pblur)) saturate(1.15);
   box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
 }
@@ -183,4 +202,59 @@ html[data-design="studio"].lite .lyrics-search-surface {
 }
 html[data-design="studio"].thin-glass .lyrics-stage {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+
+/* ── The full screen cover is the play/pause button ── */
+/* the badge stays out of the way and only fades in on hover or keyboard focus: no movement, so nothing jumps for
+   prefers-reduced-motion either (the fade itself is the only transition) */
+.np-cover-badge {
+  opacity: 0;
+  transition: opacity var(--motion-slow-move);
+}
+.np-cover:hover .np-cover-badge,
+.np-cover:focus-visible .np-cover-badge {
+  opacity: 1;
+}
+@media (prefers-reduced-motion: reduce) {
+  .np-cover-badge {
+    transition: none;
+  }
+}
+
+/* ── "Up next: …" in the full player's top bar ── */
+.s-next {
+  display: flex;
+  height: 28px;
+  max-width: min(360px, 36vw);
+  align-items: center;
+  gap: 6px;
+  padding: 0 12px;
+  border-radius: 999px;
+  border: 1px solid var(--s-line);
+  background: rgba(var(--glass-rgb), 0.72);
+  backdrop-filter: blur(var(--pblur)) saturate(1.2);
+  font-size: 12px;
+  color: var(--muted);
+  pointer-events: auto;
+  cursor: pointer;
+  transition:
+    color var(--motion-color),
+    background-color var(--motion-color),
+    border-color var(--motion-color);
+}
+.s-next:hover {
+  color: var(--text);
+  border-color: var(--s-line2);
+  background: rgba(var(--glass-rgb), 0.88);
+}
+
+/* the manual lyrics search row: the field, the search key and Cancel share one 34 px height, and the field's own
+   border is the only focus frame — the global outline + glow would double it */
+.lyrics-search-row > label,
+.lyrics-search-row .s-btn {
+  height: 34px;
+}
+.lyrics-search-row input:focus-visible {
+  outline: none;
+  box-shadow: none;
 }

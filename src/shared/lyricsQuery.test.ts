@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { cleanLyricsQuery, lyricsQueryInternals } from "./lyricsQuery.ts";
+import { cleanLyricsQuery, lyricsQueryInternals, queryCandidates, searchChips } from "./lyricsQuery.ts";
 
 const { cleanPart, titleHasArtist } = lyricsQueryInternals;
 
@@ -49,4 +49,40 @@ test("artist matching is case-insensitive and uses whole phrases", () => {
   assert.equal(titleHasArtist("Luna", "Lunatic dream"), false);
   assert.equal(titleHasArtist("The", "The Song"), true);
   assert.equal(titleHasArtist("Ann", "Joanna's song"), false);
+});
+
+test("query candidates: the cleaned pair, the cleaned title and the raw title, best first", () => {
+  assert.deepEqual(queryCandidates("Luna", "Midnight City (Live at Radio City)"), [
+    "Luna Midnight City",
+    "Midnight City",
+    "Midnight City (Live at Radio City)",
+  ]);
+});
+
+test("query candidates collapse when the variants are the same text", () => {
+  // the title already carries the artist: the cleaned pair and the cleaned title are one query
+  assert.deepEqual(queryCandidates("Luna", "Luna Midnight City"), ["Luna Midnight City"]);
+  assert.deepEqual(queryCandidates("", ""), []);
+  assert.deepEqual(queryCandidates("   ", "  "), []);
+});
+
+test("query candidates never repeat a query under another casing", () => {
+  assert.deepEqual(queryCandidates("LOVA", "lova song"), ["lova song"]);
+});
+
+test("search chips skip whatever the input already holds", () => {
+  const artist = "Luna";
+  const title = "Midnight City (Live at Radio City)";
+  assert.deepEqual(searchChips("Luna Midnight City", artist, title), ["Midnight City", "Midnight City (Live at Radio City)"]);
+  assert.deepEqual(searchChips("Midnight City", artist, title), ["Luna Midnight City", "Midnight City (Live at Radio City)"]);
+  // the comparison ignores casing and stray spacing
+  assert.deepEqual(searchChips("  luna midnight CITY ", artist, title), ["Midnight City", "Midnight City (Live at Radio City)"]);
+  assert.deepEqual(searchChips("Midnight City (Live at Radio City)", artist, title), ["Luna Midnight City", "Midnight City"]);
+  assert.deepEqual(searchChips("", "", ""), []);
+});
+
+test("search chips keep at most three distinct candidates", () => {
+  const chips = searchChips("", "A", "B (C) D");
+  assert.ok(chips.length >= 2 && chips.length <= 3);
+  assert.equal(new Set(chips.map((c) => c.toLowerCase())).size, chips.length);
 });

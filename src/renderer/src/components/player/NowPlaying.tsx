@@ -32,19 +32,30 @@ import PlaylistCover from "../playlists/PlaylistCover";
 import { outlinePoint, spectrum } from "./CoverRing";
 import { LyricsEmptyState, LyricsSource, ManualSearch, useShownLyrics } from "./LyricsPanel";
 import { BottomSpectrum, SpectrumPopover } from "./Spectrum";
-import { AddToPlaylistButton, LikeButton, PlayButton } from "./PlayerBar";
+import { AddToPlaylistButton, AlternateUploadPill, LikeButton, PlayButton } from "./PlayerBar";
+import TrackTitle from "./TrackTitle";
 import { queryClient } from "@/api/queries";
 import { call } from "@/lib/sky";
 import Waveform from "./Waveform";
 
 const BANDS = 48;
 
+/**
+ * The cover's corner radius. The halo's ray track is this plus the gap: the outward offset of a rounded square is
+ * another rounded square with the radius grown by exactly that offset, so every ray starts the same `gap` away
+ * from the cover's outline — the straight sides and the corners alike, with no fan-out at the angles.
+ */
+const COVER_R = 12;
 
 /**
  * The big cover with thin spectrum lines standing out of its outline: the lows at the bottom, the highs at the top,
- * mirrored left and right; the loud ones take the accent, a faint light breathes behind.
+ * mirrored left and right; the loud ones take the accent, a faint light breathes behind. The cover itself is the
+ * play/pause button: a soft badge appears on hover and keyboard focus, never a jump.
  */
-const Halo = memo(function Halo({ track, size }: { track: Track; size: number }) {
+const Halo = memo(function Halo({ track, size, bottomReach }: { track: Track; size: number; bottomReach?: number }) {
+  const t = useT();
+  const status = usePlayer((s) => s.status);
+  const active = status === "playing" || status === "loading";
   const canvas = useRef<HTMLCanvasElement>(null);
   const reach = Math.round(size * 0.25);
   const gap = Math.round(size * 0.04);
@@ -78,18 +89,25 @@ const Halo = memo(function Halo({ track, size }: { track: Track; size: number })
       g.fillStyle = bloom;
       g.fillRect(0, 0, cv.width, cv.height);
       if (!rays) return;
-      // Fewer rays than before: a calm crown, not a barcode. The wider corner radius spreads them over the rounded
-      // part of the outline instead of fanning out from a tight 8 px corner, and the rounded caps + tip fade keep the
-      // ends soft. The cover stays the subject.
+      // Fewer rays than before: a calm crown, not a barcode. The track follows the cover's own outline (radius
+      // COVER_R + gap), so the gap under every ray is the same all the way round, corners included; the rounded
+      // caps + tip fade keep the ends soft. The cover stays the subject.
       const n = Math.round(size * (look.style === "bars" ? 0.21 : 0.3));
       g.lineWidth = (look.style === "bars" ? 3.4 : 1.6) * s;
       g.lineCap = "round";
-      const corner = (size * 0.16 + gap) * s;
+      const corner = (COVER_R + gap) * s;
       for (let i = 0; i < n; i++) {
-        const m = Math.abs((((i / n) * 2 + 1) % 2) - 1);
+        // the envelope is phase-shifted a quarter turn so its zero meets the top centre and its peak the bottom
+        // centre: it mirrors across the cover's vertical axis, and the left and right sides of the crown read as
+        // mirror images instead of a loud top-left / quiet bottom-right diagonal
+        const m = Math.abs((((i / n - 0.125) * 2 + 1) % 2) - 1);
         const v = lv[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.85))]!;
         const [px, py, nx, ny] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, corner);
-        const len = Math.min(reach, 3 + v * v * reach * 0.9) * s;
+        // below the cover the rays ease in to `bottomReach` (the title buffer minus the air kept for peak bass):
+        // the limit interpolates with the normal's downward part, so there is no step between side and bottom rays
+        const down = Math.max(0, ny);
+        const cap = bottomReach == null ? reach : reach + (bottomReach - reach) * down;
+        const len = Math.min(cap, 3 + v * v * cap * 0.9) * s;
         const rgb = look.color === "white" || v <= 0.55 ? "255,255,255" : accent;
         const alpha = look.color === "white" ? 0.2 + v * 0.7 : v > 0.55 ? 0.55 + v * 0.35 : 0.14 + v * 0.4;
         if (look.style === "dots") {
@@ -118,15 +136,26 @@ const Halo = memo(function Halo({ track, size }: { track: Track; size: number })
       const cv = canvas.current;
       cv?.getContext("2d")!.clearRect(0, 0, cv.width, cv.height);
     },
-    [size, rays, look.style, look.color],
+    [size, rays, look.style, look.color, bottomReach],
   );
 
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
       <canvas ref={canvas} width={box * 2} height={box * 2} aria-hidden="true" className="pointer-events-none absolute" style={{ width: box, height: box, left: -pad, top: -pad }} />
-      <div className="np-cover relative h-full w-full overflow-hidden rounded-lg bg-[var(--paper)] shadow-[0_30px_70px_rgba(0,0,0,0.55)] ring-1 ring-inset ring-white/10">
+      <button
+        type="button"
+        onClick={player.toggle}
+        aria-label={active ? t.pause : t.play}
+        className="np-cover relative h-full w-full cursor-pointer overflow-hidden bg-[var(--paper)] shadow-[0_30px_70px_rgba(0,0,0,0.55)] ring-1 ring-inset ring-white/10"
+        style={{ borderRadius: COVER_R }}
+      >
         {track.artworkUrl && <img src={artwork(track.artworkUrl, "t500x500") ?? undefined} alt="" className="h-full w-full object-cover" draggable={false} />}
-      </div>
+        <span aria-hidden="true" className="np-cover-badge absolute inset-0 grid place-items-center">
+          <span className="grid h-14 w-14 place-items-center rounded-full bg-black/45 text-white ring-1 ring-white/25 backdrop-blur-sm">
+            <Icon name={active ? "pause" : "play"} size={22} />
+          </span>
+        </span>
+      </button>
     </div>
   );
 });
@@ -246,6 +275,12 @@ const Remaining = memo(function Remaining({ totalS }: { totalS: number }) {
   );
 });
 
+/**
+ * The buffer between the cover and the title: the block below the picture stays one piece with it, and the rays
+ * under the cover are capped 8 px short of it, so even a peak bass never touches the text.
+ */
+const GAP_TITLE = 36;
+
 /** Cover, title, waveform and transport, sized to the space they have. */
 const Stage = memo(function Stage({ track, sound, studio = false }: { track: Track; sound: Track | null; studio?: boolean }) {
   const t = useT();
@@ -268,8 +303,11 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
     const el = box.current!;
     const fit = () => {
       const { width, height } = el.getBoundingClientRect();
-      // the halo needs ~0.3 of the cover below it; title, waveform and buttons ~278 px under it
-      setSize(Math.round(Math.max(150, Math.min(studio ? 390 : 340, (height - (studio ? 278 : 214)) / (studio ? 1.6 : 1.48), width / 1.52))));
+      // under the cover: title + artist (+ the ALT pill and the DJ line when they are there), the waveform with its
+      // times, the transport and (studio) the volume; above it the cover keeps a fifth of its size as room for the
+      // bloom and the rays, and the title always sits GAP_TITLE below the cover
+      const below = studio ? 252 : 198;
+      setSize(Math.round(Math.max(150, Math.min(studio ? 420 : 340, (height - below - GAP_TITLE) / 1.2, width / 1.52))));
     };
     fit();
     const ro = new ResizeObserver(fit);
@@ -287,8 +325,8 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
       <div
         className="relative"
         style={{
-          marginTop: Math.round(size * (studio ? 0.24 : 0.22)),
-          marginBottom: Math.round(size * (studio ? 0.36 : 0.22)),
+          marginTop: Math.round(size * 0.2),
+          marginBottom: GAP_TITLE,
         }}
       >
         {studio && (
@@ -298,21 +336,18 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
             style={{ width: size * 1.6, height: size * 1.6, background: "radial-gradient(circle, rgba(var(--accent-rgb), 0.16) 0%, transparent 68%)" }}
           />
         )}
-        <Halo track={track} size={size} />
+        <Halo track={track} size={size} bottomReach={GAP_TITLE - 8} />
       </div>
       <div className="np-ui flex items-center gap-3" style={{ width }}>
         <div className="min-w-0 flex-1">
-          <button
-            type="button"
+          <TrackTitle
+            title={track.title}
             onClick={() => {
               close();
               go({ name: "track", id: track.id });
             }}
-            className={`np-title block max-w-full truncate text-left font-semibold leading-tight text-text hover:underline ${studio ? "text-[22px] tracking-[-0.015em]" : "text-[1.45rem]"}`}
-            title={track.title}
-          >
-            {track.title}
-          </button>
+            className={studio ? "text-[22px] leading-tight tracking-[-0.015em]" : "text-[1.45rem] leading-tight"}
+          />
           <button
             type="button"
             onClick={() => {
@@ -323,6 +358,7 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
           >
             {track.artist}
           </button>
+          <AlternateUploadPill track={track} sound={sound} />
           <DjWhyLine trackId={track.id} className="mt-1 text-[13px] text-[var(--s-dim)]" />
         </div>
         {canSend && !studio && !isLocalTrack(track.id) && <IconButton icon="send" label={t.sendToFriends} onClick={() => openSend(track)} />}
@@ -346,11 +382,13 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
         </div>
       </div>
       {studio ? (
+        // one clean gap between the transport buttons: no negative margins, so the click areas, the hover and the
+        // focus rings of Prev / Play / Next never overlap each other
         <div className="np-ui mt-2 flex items-center justify-center gap-2" style={{ width }}>
           <StageButton icon="shuffle" label={t.shuffle} on={shuffle && !inRoom} pressed={shuffle && !inRoom} onClick={player.toggleShuffle} disabled={inRoom} size={18} className="h-8 w-8" />
-          <StageButton icon="prev" label={t.previous} onClick={player.prev} disabled={roomMember} size={22} className="-mr-1 h-10 w-10 !text-text" />
+          <StageButton icon="prev" label={t.previous} onClick={player.prev} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
           <StudioPlay />
-          <StageButton icon="next" label={t.next} onClick={player.next} disabled={roomMember} size={22} className="-ml-1 h-10 w-10 !text-text" />
+          <StageButton icon="next" label={t.next} onClick={player.next} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
           <StageButton
             icon={repeat === "one" ? "repeatOne" : "repeat"}
             label={repeatLabel}
@@ -633,9 +671,9 @@ const Words = memo(function Words({
   );
 });
 
-const TABS: { id: FullTab; icon: "lyrics" | "playNext" | "wave" }[] = [
+const TABS: { id: FullTab; icon: "lyrics" | "queue" | "wave" }[] = [
   { id: "lyrics", icon: "lyrics" },
-  { id: "queue", icon: "playNext" },
+  { id: "queue", icon: "queue" },
   { id: "visualizer", icon: "wave" },
 ];
 
@@ -806,6 +844,9 @@ function StudioFull() {
   const track = useCurrentTrack();
   const sound = useStreamTrack(track);
   const from = usePlayingFrom();
+  // the track that starts after this one: a quiet "Up next: …" pill points at the queue while the words or the
+  // visualizer are on screen
+  const nextTrack = usePlayer((s) => s.queue[s.index + 1] ?? null);
 
   const canSend = useSocial((s) => !!s.status?.profile);
   const openSend = useSocial((s) => s.openSend);
@@ -879,6 +920,23 @@ function StudioFull() {
             </span>
             <span aria-hidden="true" className="s-from-chevron">›</span>
           </button>
+        )}
+        {/* "Up next: …" — top centre, clear of the source chip, the room and the window buttons; a click opens the
+            queue tab. Only while the words or the visualizer are on screen and there is something to play next. */}
+        {track && (tab === "lyrics" || tab === "visualizer") && nextTrack && (
+          <div className="pointer-events-none absolute inset-x-0 top-0 flex h-12 items-center justify-center">
+            <button
+              type="button"
+              className="s-next"
+              onClick={() => setTab("queue")}
+              title={t.nextUpTitle(nextTrack.title)}
+              aria-label={t.nextUpTitle(nextTrack.title)}
+            >
+              <Icon name="queue" size={13} className="shrink-0" />
+              <span className="shrink-0">{t.upNext}:</span>
+              <b className="min-w-0 truncate font-semibold text-text">{nextTrack.title}</b>
+            </button>
+          </div>
         )}
         <div className="ml-auto flex h-full items-center gap-1.5">
           {listeners && (

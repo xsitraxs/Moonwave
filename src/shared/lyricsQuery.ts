@@ -53,4 +53,33 @@ export function cleanLyricsQuery(artist: string, title: string): string {
   return titleHasArtist(who, what) ? what : `${who} ${what}`;
 }
 
+/**
+ * The quick chip candidates for the manual search, best first: the cleaned artist+title, then the cleaned title on
+ * its own (databases often index the song without the upload's artist), then the title exactly as it is on
+ * SoundCloud (the cleaning can over-trim an unusual name). Empty and repeated variants are dropped, so the list
+ * holds only queries that differ from each other — at most three.
+ */
+export function queryCandidates(artist: string, title: string): string[] {
+  const out: string[] = [];
+  const push = (value: string) => {
+    const v = value.replace(/\s+/g, " ").trim();
+    if (!v) return;
+    if (out.some((x) => x.toLowerCase() === v.toLowerCase())) return;
+    out.push(v);
+  };
+  push(cleanLyricsQuery(artist, title));
+  push(cleanPart(title));
+  push(title);
+  return out.slice(0, 3);
+}
+
+/**
+ * The chips shown under the manual search's input: the candidates that are not what the user already typed (an
+ * identical chip would only repeat the search), best first.
+ */
+export function searchChips(current: string, artist: string, title: string): string[] {
+  const now = current.replace(/\s+/g, " ").trim().toLowerCase();
+  return queryCandidates(artist, title).filter((q) => q.toLowerCase() !== now);
+}
+
 export const lyricsQueryInternals = { cleanPart, normalized, titleHasArtist };
