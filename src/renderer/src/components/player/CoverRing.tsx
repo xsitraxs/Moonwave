@@ -61,10 +61,11 @@ export function spectrum(node: AnalyserNode, buf: Uint8Array<ArrayBuffer>, out: 
 }
 
 /**
- * Thin spectrum lines standing out of the small cover's outline in the player bar (studio design): the band envelope
- * mirrors across the cover's vertical axis (phase shifted a quarter turn, zero at the top centre), so the left and
- * the right side read the same; the loud ones take the accent. 30 frames a second, only while music plays and the
- * window is in front; otherwise it is cleared.
+ * Thin spectrum lines standing out of the small cover's outline in the player bar (studio design): the band index
+ * is phase-shifted a quarter turn — the bass band (m = 0, the long rays) meets the top centre, the treble (m = 1)
+ * the bottom centre — so the envelope mirrors across the cover's vertical axis and the left and right side read the
+ * same; the loud ones take the accent. 30 frames a second, only while music plays and the window is in front;
+ * otherwise it is cleared.
  */
 export default function CoverRing({ size }: { size: number }) {
   const canvas = useRef<HTMLCanvasElement>(null);

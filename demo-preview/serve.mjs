@@ -11,7 +11,10 @@ const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript; ch
 createServer((req, res) => {
   try {
     const url = new URL(req.url ?? "/", "http://x");
-    let path = normalize(decodeURIComponent(url.pathname)).replace(/^(\.\.[/\\])+/, "");
+    // normalize() is host-OS aware: on Windows it turns "/demo.wav" into "\demo.wav", which then matches none of
+    // the routes below — so rebuild a POSIX-style path: strip the leading separators normalize() left, drop any
+    // leading ".." segments, and put the single "/" back
+    let path = "/" + normalize(decodeURIComponent(url.pathname)).replace(/^[\\/]+/, "").replace(/^(\.\.([\\/]|$))+/, "");
     if (path === "/") {
       res.writeHead(302, { Location: "/index.html?sc-debug" });
       return res.end();

@@ -97,9 +97,9 @@ const Halo = memo(function Halo({ track, size, bottomReach }: { track: Track; si
       g.lineCap = "round";
       const corner = (COVER_R + gap) * s;
       for (let i = 0; i < n; i++) {
-        // the envelope is phase-shifted a quarter turn so its zero meets the top centre and its peak the bottom
-        // centre: it mirrors across the cover's vertical axis, and the left and right sides of the crown read as
-        // mirror images instead of a loud top-left / quiet bottom-right diagonal
+        // the band index is phase-shifted a quarter turn: the bass band (m = 0, the long rays) meets the top centre
+        // and the treble (m = 1) the bottom centre, so the envelope mirrors across the cover's vertical axis and
+        // the left and right sides read as mirror images instead of a loud top-left / quiet bottom-right diagonal
         const m = Math.abs((((i / n - 0.125) * 2 + 1) % 2) - 1);
         const v = lv[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.85))]!;
         const [px, py, nx, ny] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, corner);
@@ -354,7 +354,7 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
               close();
               go({ name: "profile", userId: track.user.id });
             }}
-            className="mt-1 block max-w-full truncate text-sm text-muted hover:text-text hover:underline"
+            className="mt-1 block max-w-full truncate text-left text-sm text-muted hover:text-text hover:underline"
           >
             {track.artist}
           </button>

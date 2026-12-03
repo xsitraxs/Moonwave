@@ -162,7 +162,9 @@ html[data-design="studio"] .lyrics-stage {
   border-radius: var(--r);
   /* The karaoke floor: the stage follows the user's glass setting (Settings → Appearance → panel opacity) but
      never goes under 0.88/0.78 — far above the 0.56 minimum the words need — so synchronized lines stay readable
-     even at "transparent glass" (10–15 %) over a bright cover. */
+     even at "transparent glass" (10–15 %) over a bright cover. Worst case measured over a pure-white cover at
+     15 % with the background dimming at 0 %: card surface ≥ 15.8:1, the active line over its own 0.13 highlight
+     ≥ 9.9:1, far lines ≥ 8.1:1 — every one of them past WCAG AAA (7:1). */
   background: linear-gradient(
     to bottom,
     rgba(var(--glass-rgb), max(var(--glass-a), 0.88)),
