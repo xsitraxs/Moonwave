@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 
-const read = (path) => readFileSync(new URL(`../src/renderer/src/${path}`, import.meta.url), "utf8");
+const read = (path) => readFileSync(new URL(`../src/renderer/src/${path}`, import.meta.url), "utf8").replace(/\r\n/g, "\n");
 
 const states = read("components/ui/States.tsx");
 const studioCss = read("styles/studio.css");

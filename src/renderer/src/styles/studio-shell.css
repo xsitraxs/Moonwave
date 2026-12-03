@@ -1009,7 +1009,8 @@ html[data-activity="blurred"] .s-eq i {
   font-size: 13px;
   color: var(--text);
 }
-.s-opt:hover {
+.s-opt:hover:not(:disabled),
+.s-opt:focus-visible {
   background: var(--s-hover);
 }
 .s-opt.on {
@@ -1023,7 +1024,7 @@ html[data-activity="blurred"] .s-eq i {
 .s-opt.danger {
   color: var(--muted);
 }
-.s-opt.danger:hover,
+.s-opt.danger:hover:not(:disabled),
 .s-opt.danger:focus-visible {
   background: rgba(217, 67, 75, 0.12);
   color: #f3a7a1;

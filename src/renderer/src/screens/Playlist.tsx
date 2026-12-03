@@ -48,8 +48,8 @@ function MoreMenu({ items, label }: { items: MoreItem[]; label: string }) {
         const buttons = [...(menu.current?.querySelectorAll<HTMLButtonElement>("button:not(:disabled)") ?? [])];
         if (!buttons.length) return;
         const at = buttons.indexOf(document.activeElement as HTMLButtonElement);
-        const next = e.key === "ArrowDown" ? at + 1 : at - 1;
-        buttons[(next + buttons.length) % buttons.length]?.focus();
+        const next = e.key === "ArrowDown" ? (at + 1) % buttons.length : at <= 0 ? buttons.length - 1 : at - 1;
+        buttons[next]?.focus();
       }
     };
     window.addEventListener("pointerdown", onDown, true);
@@ -172,12 +172,12 @@ export default function Playlist({ id }: { id: string }) {
   // the studio header groups the commands that do not fit the one-line hierarchy: edit, copy, room, send, the site,
   // and the delete — last, in the danger style
   const moreItems: MoreItem[] = [
-    ...(own && !editing ? [{ icon: "brush" as IconName, label: t.editPlaylist, run: () => setEditing(true) }] : []),
+    ...(own && !editing ? [{ icon: "brush" as IconName, label: t.editPlaylist, disabled: busy, run: () => setEditing(true) }] : []),
     ...(p && !own ? [{ icon: "copy" as IconName, label: t.copyToMine, disabled: busy || !p.trackCount, run: () => void copy() }] : []),
     ...(member && !editing ? [{ icon: "users" as IconName, label: t.roomSuggestList, disabled: !f.tracks.length, run: () => void room.suggestList(f.tracks, f.source).catch(() => toast(t.roomFailed)) }] : []),
-    ...(p && local && joined && !editing ? [{ icon: "send" as IconName, label: t.sendToFriends, run: () => openSendPlaylist(p) }] : []),
+    ...(p && local && joined && !editing ? [{ icon: "send" as IconName, label: t.sendToFriends, disabled: !p.trackCount, run: () => openSendPlaylist(p) }] : []),
     ...(p?.permalinkUrl ? [{ icon: "external" as IconName, label: t.openOnSoundCloud, run: () => void call("shell:open", p.permalinkUrl) }] : []),
-    ...(own && !editing ? [{ icon: "close" as IconName, label: t.deletePlaylist, danger: true, run: () => void remove() }] : []),
+    ...(own && !editing ? [{ icon: "close" as IconName, label: t.deletePlaylist, danger: true, disabled: busy, run: () => void remove() }] : []),
   ];
 
   return (
@@ -300,7 +300,7 @@ export default function Playlist({ id }: { id: string }) {
       ) : q.isError && !tracks.length ? (
         <ErrorState error={q.error} onRetry={() => void q.refetch()} />
       ) : !tracks.length ? (
-        <EmptyState caption={t.playlistEmptyTitle} hint={t.playlistEmptyHint} icon="playlistAdd" />
+        <EmptyState caption={t.playlistEmptyTitle} hint={own ? t.playlistEmptyHint : undefined} icon={own ? "playlistAdd" : "disc"} />
       ) : (
         <>
       <ListFilter f={f} playlist />
