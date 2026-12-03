@@ -7,7 +7,7 @@ import { call } from "@/lib/sky";
 import { useUi } from "@/state/ui";
 import { MarkerButton, PaperButton } from "../ui/Buttons";
 import Icon from "../ui/Icon";
-import { EmptyState, Loading } from "../ui/States";
+import { EmptyState, TrackListSkeleton } from "../ui/States";
 
 /** a row of the list being edited: the track, or only its id when SoundCloud doesn't give it any more */
 interface Row {
@@ -92,10 +92,11 @@ export default function PlaylistEditor({ playlist, onDone }: { playlist: Playlis
         </PaperButton>
       </div>
       {!rows ? (
-        <Loading />
+        <TrackListSkeleton />
       ) : !rows.length ? (
-        <EmptyState caption={t.playlistEmpty} />
+        <EmptyState caption={t.playlistEmptyTitle} hint={t.playlistEmptyHint} icon="playlistAdd" />
       ) : (
+        /* the editor only opens for playlists you own, so the hint is the same one the page shows */
         <>
           <p className="mb-2 font-type text-xs text-muted">{t.editPlaylistHint}</p>
           <ol>

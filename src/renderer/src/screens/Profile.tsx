@@ -9,7 +9,7 @@ import { PaperButton } from "@/components/ui/Buttons";
 import Tabs from "@/components/ui/Tabs";
 import Icon from "@/components/ui/Icon";
 import { Screen } from "@/components/ui/Screen";
-import { EmptyState, ErrorState, Loading } from "@/components/ui/States";
+import { EmptyState, ErrorState, TrackListSkeleton } from "@/components/ui/States";
 import { useT } from "@/i18n";
 import { compactNumber } from "@/lib/format";
 import { saveProfile, unsaveProfile } from "@/lib/links";
@@ -34,7 +34,7 @@ function UserTracks({ userId, label }: { userId: number; label: string }) {
   const cursor = q.data?.pages[q.data.pages.length - 1]?.next ?? null;
   const source = useMemo<QueueSource>(() => ({ kind: "userTracks", userId, cursor }), [userId, cursor]);
   const f = useListFilter(`tracks:${userId}`, tracks, source, { hasMore: !!q.hasNextPage, loadingMore: q.isFetchingNextPage, loadMore: () => void q.fetchNextPage() });
-  if (q.isPending) return <Loading />;
+  if (q.isPending) return <TrackListSkeleton />;
   if (q.isError && !tracks.length) return <ErrorState error={q.error} onRetry={() => void q.refetch()} />;
   if (!tracks.length) return <EmptyState caption={t.emptyTracks} />;
   return (
@@ -67,7 +67,8 @@ export default function Profile({ userId }: { userId: number }) {
       {user.isError && !u ? (
         <ErrorState error={user.error} onRetry={() => void user.refetch()} />
       ) : (
-        <header className="mb-5 flex items-center gap-5">
+        // the actions wrap under the name on narrow windows (≤1000px) instead of squeezing it
+        <header className="mb-5 flex items-center gap-5 max-[1000px]:flex-wrap">
           <div className="sketch sketch-round h-24 w-24 shrink-0 rounded-full bg-[var(--paper)]">
             {u?.avatarUrl && <img src={artwork(u.avatarUrl, "t300x300") ?? undefined} alt="" className="h-full w-full rounded-full object-cover" draggable={false} />}
           </div>
@@ -80,7 +81,7 @@ export default function Profile({ userId }: { userId: number }) {
               </div>
             )}
           </div>
-          <div className="ml-auto flex shrink-0 gap-2">
+          <div className="ml-auto flex shrink-0 flex-wrap items-center justify-end gap-2">
             {u && signedIn && (
               <PaperButton onClick={() => void toggleFollow(u)} aria-pressed={followed}>
                 <Icon name={followed ? "check" : "plus"} size={16} /> {followed ? t.unfollow : t.follow}
@@ -91,6 +92,24 @@ export default function Profile({ userId }: { userId: number }) {
                 <Icon name={saved ? "close" : "plus"} size={16} /> {saved ? t.removeProfile : t.addProfile}
               </PaperButton>
             )}
+            {/* the session starts from the profile itself now, next to the other actions — not in a block of its own */}
+            {u && (
+              <DjStartArtistButton
+                userId={userId}
+                name={u.username}
+                className="!h-9"
+                onDone={(ok) => {
+                  if (ok) {
+                    useNav.getState().open("dj", { name: "dj" });
+                    return;
+                  }
+                  // the start failed here (not stopped elsewhere): say so where the person is
+                  const st = useDj.getState().status;
+                  if (st === "error") toast(t.djError);
+                  else if (st === "empty") toast(t.djArtistEmpty(u.username));
+                }}
+              />
+            )}
             {u?.permalinkUrl && (
               <PaperButton aria-label={t.openOnSoundCloud} title={t.openOnSoundCloud} onClick={() => void call("shell:open", u.permalinkUrl)}>
                 <Icon name="external" size={16} />
@@ -98,24 +117,6 @@ export default function Profile({ userId }: { userId: number }) {
             )}
           </div>
         </header>
-      )}
-      {u && (
-        <div className="mb-4">
-          <DjStartArtistButton
-            userId={userId}
-            name={u.username}
-            onDone={(ok) => {
-              if (ok) {
-                useNav.getState().open("dj", { name: "dj" });
-                return;
-              }
-              // the start failed here (not stopped elsewhere): say so where the person is
-              const st = useDj.getState().status;
-              if (st === "error") toast(t.djError);
-              else if (st === "empty") toast(t.djArtistEmpty(u.username));
-            }}
-          />
-        </div>
       )}
       <Tabs
         options={[
@@ -128,7 +129,7 @@ export default function Profile({ userId }: { userId: number }) {
         className="mb-4"
       />
       {!u && user.isPending ? (
-        <Loading />
+        <TrackListSkeleton />
       ) : tab === "tracks" ? (
         <UserTracks key={`t${userId}`} userId={userId} label={`${u?.username ?? ""} — ${t.tracksTab}`} />
       ) : tab === "likes" ? (

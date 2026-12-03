@@ -5,7 +5,7 @@ import { DjStartGenreButton } from "@/components/dj/bits";
 import TrackList from "@/components/tracks/TrackList";
 import Icon from "@/components/ui/Icon";
 import { Screen, ScreenTitle } from "@/components/ui/Screen";
-import { EmptyState, ErrorState, Loading } from "@/components/ui/States";
+import { AvatarGridSkeleton, CardGridSkeleton, EmptyState, ErrorState, TrackListSkeleton } from "@/components/ui/States";
 import { errorText, numberLocale, useT } from "@/i18n";
 import { useVisibleTracks } from "@/lib/hidden";
 import { looksLikeLink, openLink } from "@/lib/links";
@@ -80,9 +80,10 @@ function PlaylistTile({ playlist, onOpen }: { playlist: Playlist; onOpen: () => 
   const t = useT();
   return (
     <button type="button" onClick={onOpen} title={`${playlist.title} — ${playlist.user.username}`} className="group min-w-0 text-left">
-      <span className="relative block aspect-square overflow-hidden rounded-[var(--r2)] bg-white/[0.06]">
+      {/* the same cover standard as the home cards: the quiet rim light, the hover zoom and the darkening */}
+      <span className="relative block aspect-square overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/[0.06] transition-all duration-200 group-hover:ring-white/20">
         {playlist.artworkUrl ? (
-          <img src={artwork(playlist.artworkUrl, "t300x300") ?? undefined} alt="" loading="lazy" decoding="async" draggable={false} className="h-full w-full object-cover" />
+          <img src={artwork(playlist.artworkUrl, "t300x300") ?? undefined} alt="" loading="lazy" decoding="async" draggable={false} className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-[1.03]" />
         ) : (
           <span className="stipple-night block h-full w-full" />
         )}
@@ -378,7 +379,7 @@ export default function Search() {
           <EmptyState caption={t.searchEmptyTip} />
         ) : tab === "all" ? (
           !hasAnyResult && anyPending ? (
-            <Loading />
+            <TrackListSkeleton />
           ) : !hasAnyResult && anyError ? (
             <ErrorState
               error={tracksQ.error ?? playlistsQ.error ?? usersQ.error}
@@ -448,7 +449,7 @@ export default function Search() {
           )
         ) : tab === "tracks" ? (
           tracksQ.isPending ? (
-            <Loading />
+            <TrackListSkeleton />
           ) : tracksQ.isError && !tracks.length ? (
             <ErrorState error={tracksQ.error} onRetry={() => void tracksQ.refetch()} />
           ) : !tracks.length ? (
@@ -464,7 +465,7 @@ export default function Search() {
           )
         ) : tab === "playlists" ? (
           playlistsQ.isPending ? (
-            <Loading />
+            <CardGridSkeleton />
           ) : playlistsQ.isError && !playlists.length ? (
             <ErrorState error={playlistsQ.error} onRetry={() => void playlistsQ.refetch()} />
           ) : !playlists.length ? (
@@ -487,7 +488,7 @@ export default function Search() {
             </>
           )
         ) : usersQ.isPending ? (
-          <Loading />
+          <AvatarGridSkeleton />
         ) : usersQ.isError && !users.length ? (
           <ErrorState error={usersQ.error} onRetry={() => void usersQ.refetch()} />
         ) : !users.length ? (

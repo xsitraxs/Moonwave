@@ -1,18 +1,24 @@
 import { useState } from "react";
-import { artwork } from "@shared/types";
+import { isLocalTrack } from "@shared/types";
 import { useAlternatives, useRelated, useTrackDetails } from "@/api/queries";
+import { DjSourceButton } from "@/components/dj/bits";
 import TrackList from "@/components/tracks/TrackList";
 import { MarkerButton, PaperButton } from "@/components/ui/Buttons";
+import { BigCover } from "@/components/ui/BigCover";
 import Icon from "@/components/ui/Icon";
 import { Screen } from "@/components/ui/Screen";
-import { ErrorState, Loading } from "@/components/ui/States";
+import { ErrorState, HeaderSkeleton, TrackListSkeleton } from "@/components/ui/States";
 import { useT } from "@/i18n";
 import { compactNumber, duration } from "@/lib/format";
 import { call } from "@/lib/sky";
 import { useNav } from "@/state/nav";
 import { toggleFollow, useFollowed } from "@/state/follows";
 import { useAuth } from "@/state/auth";
+import { useDj, dj } from "@/state/dj";
+import { toggleLike, useCanLike, useLiked } from "@/state/likes";
 import { canPlay, player, usePlayer } from "@/state/player";
+import { useRoom } from "@/state/room";
+import { useSettings } from "@/state/settings";
 import { useUi } from "@/state/ui";
 
 const STATIC = { kind: "static" } as const;
@@ -23,6 +29,7 @@ export default function Track({ id }: { id: number }) {
   const t = useT();
   const go = useNav((s) => s.go);
   const toast = useUi((s) => s.showToast);
+  const openPicker = useUi((s) => s.openPicker);
   const details = useTrackDetails(id);
   const related = useRelated(id);
   const [more, setMore] = useState(false);
@@ -31,11 +38,20 @@ export default function Track({ id }: { id: number }) {
   // hooks above the early returns; the artist's own id is only known after the details load
   const signedIn = useAuth((s) => s.status?.mode === "session");
   const artistFollowed = useFollowed(details.data?.track.user.id);
+  const canLike = useCanLike();
+  const localLikes = useSettings((s) => s.prefs.localLikes);
+  const liked = useLiked(details.data?.track.id);
+  const inRoom = useRoom((s) => !!s.room);
   const d = details.data;
   const protectedTrack = !!d && d.track.playability !== "ok";
   const others = useAlternatives(id, protectedTrack);
 
-  if (details.isPending) return <Loading />;
+  if (details.isPending)
+    return (
+      <Screen label={t.track}>
+        <HeaderSkeleton />
+      </Screen>
+    );
   if (!d) return <ErrorState error={details.error} onRetry={() => void details.refetch()} />;
   const tr = d.track;
   const stats = [
@@ -46,16 +62,13 @@ export default function Track({ id }: { id: number }) {
   ].filter(Boolean) as string[];
   const meta = [d.genre, year(d.releaseDate ?? d.createdAt), duration(tr.durationMs)].filter(Boolean).join(" · ");
   const unplayable = !canPlay(tr);
+  // a file from this computer has no related list to seed a session from
+  const localFile = isLocalTrack(tr.id);
 
   return (
     <Screen label={tr.title}>
       <header className="mb-6 flex items-end gap-6">
-        <div className="paper-fill tape relative h-52 w-52 shrink-0 -rotate-2 rounded-md p-2">
-          <div className="card-frame" aria-hidden="true" />
-          <div className="h-full w-full overflow-hidden rounded-sm bg-[var(--sky)]">
-            {tr.artworkUrl && <img src={artwork(tr.artworkUrl, "t500x500") ?? undefined} alt="" className="h-full w-full object-cover" draggable={false} />}
-          </div>
-        </div>
+        <BigCover url={tr.artworkUrl} size="h-52 w-52" />
         <div className="min-w-0 pb-1">
           <div className="font-type text-xs uppercase tracking-[0.2em] text-muted">
             {t.track}
@@ -84,6 +97,34 @@ export default function Track({ id }: { id: number }) {
             <PaperButton disabled={unplayable} onClick={() => player.addToQueue(tr)} aria-label={t.addToQueue} title={t.addToQueue}>
               <Icon name="queue" size={18} />
             </PaperButton>
+            {/* the basics live here now: no trip back to the list to like the track or keep it */}
+            {canLike && (!localFile || localLikes) && (
+              <PaperButton aria-pressed={liked} aria-label={liked ? t.unlike : t.like} title={liked ? t.unlike : t.like} onClick={() => void toggleLike(tr)}>
+                <Icon name="heart" size={16} filled={liked} className={liked ? "text-[var(--accent)]" : ""} />
+              </PaperButton>
+            )}
+            <PaperButton aria-label={t.addToPlaylist} title={t.addToPlaylist} onClick={() => openPicker(tr)}>
+              <Icon name="playlistAdd" size={18} />
+            </PaperButton>
+            {!inRoom && !localFile && (
+              <DjSourceButton
+                label={t.djStartFromTrack}
+                start={async () => {
+                  dj.startFromTrack(tr);
+                }}
+                onDone={(ok) => {
+                  if (ok) {
+                    useNav.getState().open("dj", { name: "dj" });
+                    return;
+                  }
+                  // the start failed here (not stopped elsewhere): say so where the person is
+                  const st = useDj.getState().status;
+                  if (st === "error") toast(t.djError);
+                  else if (st === "empty") toast(t.djEmpty);
+                }}
+                className="!h-9"
+              />
+            )}
             <PaperButton aria-label={t.copyLink} title={t.copyLink} onClick={() => void call("clipboard:write", tr.permalinkUrl).then(() => toast(t.linkCopied))}>
               <Icon name="link" size={18} />
             </PaperButton>
@@ -125,7 +166,7 @@ export default function Track({ id }: { id: number }) {
           <h2 className="display-heading mb-1 -rotate-1 text-3xl text-text">{t.otherUploads}</h2>
           <p className="mb-3 max-w-2xl text-sm text-muted">{t.otherUploadsHint}</p>
           {others.isPending ? (
-            <Loading />
+            <TrackListSkeleton rows={5} />
           ) : others.data?.length ? (
             <TrackList tracks={others.data} source={STATIC} label={t.otherUploads} />
           ) : (
@@ -136,7 +177,7 @@ export default function Track({ id }: { id: number }) {
 
       <h2 className="display-heading mb-3 -rotate-1 text-3xl text-text">{t.similarTracks}</h2>
       {related.isPending ? (
-        <Loading />
+        <TrackListSkeleton rows={5} />
       ) : related.isError ? (
         <ErrorState compact error={related.error} onRetry={() => void related.refetch()} />
       ) : (

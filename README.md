@@ -32,9 +32,9 @@
 ## Что умеет Moonwave
 
 - **Собирайте музыку в одном месте.** Открывайте лайки, плейлисты и профили SoundCloud, добавляйте файлы с компьютера или переносите плейлисты из Spotify, Яндекс Музыки, YouTube Music и VK Музыки: Moonwave подберёт совпадения на SoundCloud.
-- **Подпевайте.** Синхронизированные строки подсвечиваются во время песни; по нажатию на строку можно перемотать трек. Есть полноэкранный режим с обложкой и визуализацией. Перед заменой текста можно посмотреть превью, сравнить длительность и подтвердить выбор; замену можно отменить. Клавиши разметки TapSync описаны в справке, её черновик хранится только до закрытия приложения.
-- **Настройте звук и очередь.** Кроссфейд, 10-полосный эквалайзер, таймер сна и автоподбор похожих треков, когда очередь закончится.
-- **Настройте внешний вид.** Выберите свой акцент и фон: обложку, картинку, GIF или видео. Можно показывать текущий трек в Discord.
+- **Подпевайте.** Синхронизированные строки с пословной подсветкой и перемоткой по клику. Полноэкранный плеер с обложкой, спектром и контрастной панелью текста. Перед заменой текста можно посмотреть превью, сравнить длительность и подтвердить выбор; замену можно отменить. Клавиши разметки TapSync описаны в справке, её черновик хранится только до закрытия приложения.
+- **Включайте DJ и настройте звук.** Непрерывный DJ-микс от трека, артиста, плейлиста, жанра или настроения; кроссфейд, 10-полосный эквалайзер, таймер сна, автопилот похожих треков, компактный мини-плеер и быстрый поиск команд по `Ctrl+K`.
+- **Настройте внешний вид.** Студийный интерфейс с живым фоном и стеклом (или классический ночной стиль), выбор цвета интерфейса и акцента, свой фон из картинки, GIF, видео или Steam Workshop и статус в Discord.
 
 | Полноэкранный плеер | Настройки оформления |
 | --- | --- |
@@ -52,7 +52,7 @@
 
 ## English
 
-Moonwave is an unofficial SoundCloud desktop player with synced lyrics, custom backgrounds, local playlists and audio files, a 10-band EQ, and crossfade. You can search and listen without signing in. Sign in for your SoundCloud likes and playlists.
+Moonwave is an unofficial SoundCloud desktop player with synced word-by-word lyrics, a fullscreen visualizer, DJ mixes (from any track, artist, playlist, genre, or mood), custom glass backgrounds, local playlists and audio files, a mini-player, command palette (`Ctrl+K`), 10-band EQ, and crossfade. You can search and listen without signing in. Sign in for your SoundCloud likes and playlists.
 
 Lyrics search offers a preview and duration comparison before you confirm a replacement, with Undo afterwards. Keyboard help includes queue actions and TapSync timing controls. Unsaved TapSync drafts last only until the app closes.
 

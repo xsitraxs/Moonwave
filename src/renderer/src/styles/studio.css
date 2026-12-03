@@ -244,6 +244,15 @@ html[data-design="studio"] .field::after {
 }
 html[data-design="studio"] .sketch-select {
   border-radius: var(--r2);
+  /* the same thin 1 px line as the other studio controls (the .s-btn border): og's is a 2 px inset marker ring, and
+     the inset keeps the height at the 32 px the neighbouring inputs have — a border would have added 2 px */
+  box-shadow: inset 0 0 0 1px var(--s-line2);
+  /* no paper stipple on the glass: the arrow only */
+  background-image:
+    linear-gradient(45deg, transparent 50%, var(--muted) 50%),
+    linear-gradient(135deg, var(--muted) 50%, transparent 50%);
+  background-size: 5px 5px, 5px 5px;
+  background-repeat: no-repeat, no-repeat;
 }
 /* settings cards and other dark cards become glass */
 html[data-design="studio"] .rounded-lg {
@@ -370,6 +379,11 @@ html[data-design="studio"] h2.display-heading::first-letter {
   overflow: hidden;
   background: rgba(255, 255, 255, 0.06);
   border-radius: var(--r2);
+}
+/* the shape modifiers (States.tsx): `.skeleton` sets its own radius outside any layer, so a rounded avatar needs a
+   rule of the same weight rather than a `rounded-full` utility the base would win against */
+.skeleton.skeleton-round {
+  border-radius: 50%;
 }
 .skeleton::after {
   content: "";

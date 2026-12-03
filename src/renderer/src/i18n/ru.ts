@@ -273,6 +273,8 @@ export const ru: Dict = {
   editPlaylist: "Изменить",
   editPlaylistHint: "Перетащите трек, чтобы переместить, × убирает его. Ничего не изменится, пока не сохраните.",
   playlistEmpty: "Треков пока нет — добавляйте через «Добавить в плейлист» в меню трека.",
+  playlistEmptyTitle: "Треков пока нет",
+  playlistEmptyHint: "Добавляйте их через «Добавить в плейлист» в меню трека.",
   trackUnavailable: "Трек недоступен",
   moveUp: "Выше",
   removeFromPlaylist: "Убрать из этого плейлиста",
