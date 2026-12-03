@@ -93,7 +93,7 @@ export default function CommandPalette() {
         id: "act-mini",
         label: t.miniPlayer,
         keywords: "mini player мини плеер compact",
-        icon: "minimize",
+        icon: "pip",
         run: () => void setMiniPlayer(true),
       },
       {

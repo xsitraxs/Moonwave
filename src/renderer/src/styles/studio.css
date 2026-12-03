@@ -321,6 +321,31 @@ html[data-design="studio"] nav button[aria-current="page"]::before {
   background: var(--accent);
 }
 
+/* the playing row of a track list (TrackRow): the same straight accent mark as the sidebar's active item, a soft
+   fill, and the equalizer in the number column (the title's accent colour is set in the component) */
+html[data-design="studio"] .track-row.s-current {
+  background: rgba(255, 255, 255, 0.06);
+}
+html[data-design="studio"] .track-row.s-current::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--accent);
+}
+/* the sidebar's equalizer is pushed to the right edge of its row; here it stands in the number's place, and steps
+   aside for the pause/play glyph while the row is pointed at (.s-eq sets its own display, which outranks the
+   group-hover:hidden utility) */
+html[data-design="studio"] .track-row .s-eq {
+  margin-left: 0;
+}
+html[data-design="studio"] .track-row:hover .s-eq {
+  display: none;
+}
+
 /* screen titles: sentence case, not the night's lowercase scrawl */
 html[data-design="studio"] h1.display-heading::first-letter,
 html[data-design="studio"] h2.display-heading::first-letter {
@@ -365,4 +390,6 @@ html[data-design="studio"] h2.display-heading::first-letter {
   html[data-design="studio"] :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
   .s-glass, .s-pop, .home-guest-tile { border: 1px solid CanvasText; }
   .s-nav.on { outline: 2px solid Highlight; outline-offset: -2px; }
+  /* the playing row keeps its mark when the accent bar's fill is dropped */
+  html[data-design="studio"] .track-row.s-current { outline: 2px solid Highlight; outline-offset: -2px; }
 }

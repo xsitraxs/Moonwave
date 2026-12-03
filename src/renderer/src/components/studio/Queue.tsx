@@ -186,6 +186,8 @@ export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}
         <div className="px-1.5 py-2 text-[12.5px] leading-relaxed text-[var(--s-dim)]">
           <p>{t.queueEmpty}</p>
           <p className="mt-1">{t.queueEmptyHint}</p>
+          {/* with nothing queued there is room to say how the queue works; with tracks in it the same keys are in "?" */}
+          <p className="mt-1">{t.queueKeysHint}</p>
         </div>
       )}
     </>
@@ -327,16 +329,18 @@ export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
         </div>
       </div>
       {tab === "next" && hasUpcoming && (
-        <div className="mx-1 -mt-1 mb-2 flex items-center gap-3">
-          <button type="button" onClick={() => void saveQueue()} title={t.saveQueueHint} className="text-[12px] text-[var(--s-dim)] hover:text-text">
+        <div className="mx-1 -mt-1 mb-2 flex items-center gap-2">
+          <button type="button" onClick={() => void saveQueue()} title={t.saveQueueHint} className="s-btn !px-2.5">
+            <Icon name="playlistAdd" size={14} />
             {t.saveQueue}
           </button>
-          <button type="button" onClick={clearWithUndo} className="ml-auto rounded-md border border-current px-2 py-1 text-[12px] text-blood hover:bg-blood/10">
+          {/* quiet until it is pointed at; the Undo toast follows the click */}
+          <button type="button" onClick={clearWithUndo} className="s-btn quiet-danger ml-auto !px-2.5">
+            <Icon name="close" size={14} />
             {t.clearQueue}
           </button>
         </div>
       )}
-      {tab === "next" && <p className="mx-1 mb-3 text-[11px] leading-relaxed text-muted">{t.queueKeysHint}</p>}
       {tab === "next" && <DjStrip />}
       <div className="min-h-0 flex-1 overflow-y-auto pr-1">{tab === "next" ? <QueueList showCurrent={showCurrent} /> : <History />}</div>
       <button type="button" role="switch" aria-checked={autopilot} onClick={() => setPref("autopilot", !autopilot)} className="s-row mt-2 w-full text-left">

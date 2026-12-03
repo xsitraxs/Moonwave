@@ -57,6 +57,9 @@ export const STUDIO_ICONS: Record<string, { fill?: string; stroke?: string }> = 
   check: { stroke: "m5 12.5 4.5 4.5L19 7.5" },
   expand: { stroke: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" },
   collapse: { stroke: "M4 14h6v6M20 10h-6V4" },
+  // picture-in-picture: a small window in the corner of a frame — the mini player. (collapse reads as "shrink",
+  // which is not what the button does: the window changes, the player stays.)
+  pip: { stroke: `${rect(3.5, 5, 17, 14, 1.5)}${rect(11.5, 11.5, 6.5, 5, 0.8)}` },
   grip: { stroke: `${circle(9, 6.5, 0.9)}${circle(15, 6.5, 0.9)}${circle(9, 12, 0.9)}${circle(15, 12, 0.9)}${circle(9, 17.5, 0.9)}${circle(15, 17.5, 0.9)}` },
   bell: { stroke: "M6 16.5V11a6 6 0 0 1 12 0v5.5l1.5 1.5h-15zM10 20.5a2 2 0 0 0 4 0" },
   disc: { stroke: `${circle(12, 12, 8)}${circle(12, 12, 2.2)}` },

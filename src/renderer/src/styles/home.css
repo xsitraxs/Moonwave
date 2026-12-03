@@ -124,8 +124,26 @@ html[data-design="studio"] .home-greeting {
   flex: none;
   align-items: center;
   gap: 10px;
-  padding-left: 16px;
+  padding: 6px 10px 6px 16px;
   border-left: 1px solid var(--s-line, rgba(255, 255, 255, 0.08));
+  border-radius: var(--r2, 7px);
+  text-align: left;
+  cursor: pointer;
+  transition: background-color var(--motion-color);
+}
+.home-hero-next:hover {
+  background: rgba(255, 255, 255, 0.06);
+}
+.home-hero-next-chevron {
+  flex: none;
+  color: var(--s-dim, rgba(255, 255, 255, 0.5));
+  transition:
+    transform var(--motion-color),
+    color var(--motion-color);
+}
+.home-hero-next:hover .home-hero-next-chevron {
+  color: var(--text);
+  transform: translateX(1px);
 }
 .home-hero-progress {
   display: flex;
@@ -209,8 +227,8 @@ html[data-design="studio"] .home-greeting {
     width: 100%;
     border-left: 0;
     border-top: 1px solid var(--s-line, rgba(255, 255, 255, 0.08));
-    padding-left: 0;
-    padding-top: 12px;
+    border-radius: 0;
+    padding: 12px 10px 6px 0;
   }
 }
 html:not([data-design="studio"]) .home-start-title {
@@ -220,10 +238,21 @@ html:not([data-design="studio"]) .home-start-title {
 html[data-design="studio"] .home-hero {
   border-color: var(--s-line);
   background: rgba(255, 255, 255, 0.035);
+  /* studio: a tighter strip, so the first row of cards reads above the fold on a 1280×800 window */
+  padding: 10px 16px;
 }
 html[data-design="studio"] .home-hero:hover {
   border-color: var(--s-line2);
   background: rgba(255, 255, 255, 0.045);
+}
+html[data-design="studio"] .home-start {
+  margin-bottom: 24px;
+}
+html[data-design="studio"] .home-start-head {
+  margin-bottom: 12px;
+}
+html[data-design="studio"] .home-hero-body {
+  gap: 6px;
 }
 
 /* horizontal cover carousel shared across Home sections */
@@ -234,8 +263,21 @@ html[data-design="studio"] .home-hero:hover {
   padding-bottom: 6px;
   scroll-snap-type: x mandatory;
   scrollbar-width: none;
+  /* no mask at rest: the fades follow the real scroll position (data-fade-left / data-fade-right, set by the row) */
+  mask-image: none;
+  -webkit-mask-image: none;
+}
+.home-carousel[data-fade-right] {
   mask-image: linear-gradient(90deg, #000 92%, transparent 100%);
   -webkit-mask-image: linear-gradient(90deg, #000 92%, transparent 100%);
+}
+.home-carousel[data-fade-left] {
+  mask-image: linear-gradient(90deg, transparent 0, #000 8%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 8%);
+}
+.home-carousel[data-fade-left][data-fade-right] {
+  mask-image: linear-gradient(90deg, transparent 0, #000 8%, #000 92%, transparent 100%);
+  -webkit-mask-image: linear-gradient(90deg, transparent 0, #000 8%, #000 92%, transparent 100%);
 }
 .home-carousel::-webkit-scrollbar {
   display: none;

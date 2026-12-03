@@ -180,7 +180,9 @@ html.thin-glass .s-glass {
 .s-search:focus-within {
   border-color: rgba(var(--accent-rgb), 0.55);
 }
-.s-search kbd {
+/* a key cap: in the search box, and in the search panel's command palette hint (.s-kbd) */
+.s-search kbd,
+.s-kbd {
   font: 500 12px var(--font-sans);
   color: var(--s-dim);
   border: 1px solid var(--s-line2);
@@ -222,12 +224,27 @@ html.thin-glass .s-glass {
 
 /* ── sidebar ── */
 .s-side {
+  --s-side-pad: 8px;
   display: flex;
   min-height: 0;
   flex-direction: column;
   overflow: hidden;
   border-radius: var(--r);
-  padding: 10px 8px;
+  padding: 10px var(--s-side-pad);
+}
+/* The places and the pinned playlists scroll as one inside the panel: on a low window the pinned list used to be
+   squeezed to nothing while the places above it kept their height. -4px / +4px keeps every row where it was and
+   leaves the panel's own padding for the focus rings, which the scroller would otherwise clip. The scrollbar is
+   the thin one, and only there when the list is longer than the panel — a gutter held open for it would cost the
+   rows' labels the width they have without it. */
+.s-side-scroll {
+  min-height: 0;
+  flex: 1 1 0%;
+  margin: -4px 0 -4px -4px;
+  padding: 4px 0 4px 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  scrollbar-width: thin;
 }
 .s-nav {
   position: relative;
@@ -281,6 +298,27 @@ html.thin-glass .s-glass {
   color: var(--text);
   font-weight: 600;
   font-variant-numeric: tabular-nums;
+}
+/* unread on the Inbox icon when the sidebar shows icons only (the number is hidden there) */
+.s-nav .dot {
+  position: absolute;
+  top: 6px;
+  right: calc(50% - 12px);
+  display: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--accent);
+  box-shadow: 0 0 0 2px var(--bg-2);
+  pointer-events: none;
+}
+.s-shell.s-collapsed .s-nav .dot {
+  display: block;
+}
+@media (max-width: 900px) {
+  .s-nav .dot {
+    display: block;
+  }
 }
 .s-sep {
   margin: 8px;
@@ -393,16 +431,28 @@ html[data-activity="blurred"] .s-eq i {
   font-size: 12px;
   color: var(--s-dim);
 }
+/* the empty-pins hint is a button to the playlists: one line, the explanation is its tooltip */
 .s-pin-hint {
   display: flex;
+  width: calc(100% - 12px);
   align-items: center;
   gap: 8px;
   margin: 4px 6px;
-  padding: 8px;
+  padding: 7px 8px;
   border: 1px dashed var(--s-line2);
   border-radius: var(--r2);
   font-size: 12px;
+  text-align: left;
   color: var(--s-dim);
+  transition:
+    color var(--motion-color),
+    background-color var(--motion-color),
+    border-color var(--motion-color);
+}
+.s-pin-hint:hover {
+  border-color: rgba(var(--accent-rgb), 0.55);
+  background: var(--s-hover);
+  color: var(--text);
 }
 .s-signin {
   display: flex;
@@ -438,7 +488,12 @@ html[data-activity="blurred"] .s-eq i {
 
 /* collapsed sidebar: icons only */
 .s-shell.s-collapsed .s-side {
-  padding: 10px 6px;
+  --s-side-pad: 6px;
+}
+/* no × over the 28 px cover: the whole cover opens the playlist, and unpinning it is done on its page. The × is a
+   sibling of the pin inside .group, and shows on .group:hover — so this has to outrank group-hover:grid */
+.s-shell.s-collapsed .group .s-pin-x {
+  display: none;
 }
 .s-shell.s-collapsed .s-nav {
   justify-content: center;
@@ -474,7 +529,10 @@ html[data-activity="blurred"] .s-eq i {
 }
 @media (max-width: 900px) {
   .s-side {
-    padding: 10px 6px;
+    --s-side-pad: 6px;
+  }
+  .s-shell .group .s-pin-x {
+    display: none;
   }
   .s-nav {
     justify-content: center;
@@ -747,6 +805,9 @@ html[data-activity="blurred"] .s-eq i {
   .s-brand { width: 56px; }
   .s-brand span { display: none; }
 }
+/* the sidebar collapsed by hand: the brand shrinks with it, as it does on narrow windows */
+.s-shell.s-collapsed .s-brand { width: 56px; }
+.s-shell.s-collapsed .s-brand span { display: none; }
 @media (max-width: 768px) {
   .s-search kbd { display: none; }
   .s-player { grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); }
@@ -835,6 +896,16 @@ html[data-activity="blurred"] .s-eq i {
   right: 0;
   transform: none;
 }
+/* A track row's actions: the label sits to the left of the button, level with it and inside the row, so the
+   list's scroller (which clips whatever leaves it) can never cut the label off at the top or the bottom. */
+.s-tip.s-tip-row[data-tip]:hover::after,
+.s-tip.s-tip-row[data-tip]:focus-visible::after {
+  top: 50%;
+  bottom: auto;
+  right: calc(100% + 8px);
+  left: auto;
+  transform: translateY(-50%);
+}
 .s-vol {
   -webkit-appearance: none;
   appearance: none;
@@ -851,6 +922,8 @@ html[data-activity="blurred"] .s-eq i {
 .s-vol:hover::-webkit-slider-runnable-track {
   background: linear-gradient(90deg, var(--text) var(--fill, 50%), var(--s-faint) var(--fill, 50%));
 }
+/* The knob is a control in its own right: visible at rest (not a second progress bar), with a soft accent while it
+   is pointed at, dragged or focused. The bar and the full screen player's volume share these rules. */
 .s-vol::-webkit-slider-thumb {
   -webkit-appearance: none;
   width: 11px;
@@ -858,14 +931,18 @@ html[data-activity="blurred"] .s-eq i {
   margin-top: -4px;
   border-radius: 50%;
   background: var(--text);
-  opacity: 0;
-  transition: opacity var(--motion-color);
+  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.28);
+  transition:
+    background-color var(--motion-color),
+    box-shadow var(--motion-color);
 }
 .s-vol:hover::-webkit-slider-thumb,
+.s-vol:active::-webkit-slider-thumb,
 .s-vol:focus-visible::-webkit-slider-thumb {
-  opacity: 1;
+  background: var(--accent);
+  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.25);
 }
-/* the fullscreen volume is a control in its own right: the knob is visible at rest, not a second progress bar */
+/* the full screen volume only differs in size */
 .s-vol-full {
   height: 20px;
 }
@@ -873,14 +950,6 @@ html[data-activity="blurred"] .s-eq i {
   width: 10px;
   height: 10px;
   margin-top: -3.5px;
-  opacity: 1;
-  box-shadow: 0 0 0 3px rgba(0, 0, 0, 0.28);
-}
-.s-vol-full:hover::-webkit-slider-thumb,
-.s-vol-full:active::-webkit-slider-thumb,
-.s-vol-full:focus-visible::-webkit-slider-thumb {
-  background: var(--accent);
-  box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.25);
 }
 
 /* ── popovers (Appearance, output device) ── */
@@ -961,10 +1030,19 @@ html[data-activity="blurred"] .s-eq i {
   font-weight: 600;
   white-space: nowrap;
   color: var(--text);
-  transition: background-color var(--motion-color);
+  transition:
+    color var(--motion-color),
+    background-color var(--motion-color),
+    border-color var(--motion-color);
 }
 .s-btn:hover:not(:disabled) {
   background: var(--s-hover);
+}
+/* a destructive action that stays quiet until it is pointed at */
+.s-btn.quiet-danger:hover:not(:disabled) {
+  border-color: rgba(217, 67, 75, 0.6);
+  background: rgba(217, 67, 75, 0.12);
+  color: #f3a7a1;
 }
 .s-btn.pri {
   background: var(--text);

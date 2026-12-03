@@ -180,13 +180,43 @@ function Device() {
   );
 }
 
+/**
+ * The compact "alternative upload" mark beside the artist: a protected track plays from another upload, and one
+ * click switches to the next upload found — the same action, hint and report as the night player's bar.
+ */
+function AltUpload() {
+  const t = useT();
+  const toast = useUi((s) => s.showToast);
+  const [busy, setBusy] = useState(false);
+  const swap = () => {
+    setBusy(true);
+    void player
+      .tryAnotherVersion()
+      .then((r) => toast(r ? t.nowFromUpload(r.upload.user.username, r.at, r.of) : t.noOtherUpload))
+      .finally(() => setBusy(false));
+  };
+  return (
+    <button
+      type="button"
+      onClick={swap}
+      disabled={busy}
+      aria-label={t.tryAnother}
+      data-tip={t.tryAnother}
+      className="s-tag s-tip s-tip-start !ml-0 shrink-0 transition-colors motion-color hover:border-[var(--accent)] hover:text-text disabled:opacity-60"
+    >
+      {t.altUpload}
+    </button>
+  );
+}
+
+/** The volume: the same control as the full screen player's (visible knob, accent while used, the value shown). */
 function Volume() {
   const t = useT();
   const volume = usePlayer((s) => s.volume);
   const muted = usePlayer((s) => s.muted);
   const shown = muted ? 0 : volume;
   return (
-    <div className="flex items-center gap-1">
+    <div className="group/volume relative flex items-center gap-1">
       <Btn icon={muted || volume === 0 ? "mute" : "volume"} label={muted ? t.unmute : t.mute} onClick={player.toggleMute} />
       <input
         type="range"
@@ -195,11 +225,19 @@ function Volume() {
         step={0.01}
         value={shown}
         aria-label={t.volume}
+        aria-valuetext={`${Math.round(shown * 100)}%`}
         onChange={(e) => player.setVolume(Number(e.target.value))}
         onWheel={(e) => player.setVolume(volume + (e.deltaY < 0 ? 0.05 : -0.05))}
         className="s-vol"
         style={{ "--fill": `${shown * 100}%` } as CSSProperties}
       />
+      {/* the value shows while the slider is used; it floats over the track, so the bar's layout never moves */}
+      <output
+        aria-hidden="true"
+        className="pointer-events-none absolute -top-3.5 right-0 text-[11px] tabular-nums text-muted opacity-0 transition-opacity group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 group-active/volume:opacity-100"
+      >
+        {Math.round(shown * 100)}%
+      </output>
     </div>
   );
 }
@@ -269,9 +307,13 @@ export default function StudioPlayerBar() {
             </button>
             <div className={`min-w-0 flex-1 ${isIdleLast ? "opacity-65" : ""}`}>
               <TrackTitle title={displayTrack.title} onClick={() => go({ name: "track", id: displayTrack.id })} className="text-[15px] leading-snug" />
-              <button type="button" onClick={() => go({ name: "profile", userId: displayTrack.user.id })} className="mt-0.5 block max-w-full truncate text-left text-[13px] font-normal text-muted hover:text-text hover:underline">
-                {displayTrack.artist}
-              </button>
+              <div className="mt-0.5 flex min-w-0 items-center gap-1.5">
+                <button type="button" onClick={() => go({ name: "profile", userId: displayTrack.user.id })} className="min-w-0 truncate text-left text-[13px] font-normal text-muted hover:text-text hover:underline">
+                  {displayTrack.artist}
+                </button>
+                {/* the sound comes from another upload than the track shown: say so, and offer the next one */}
+                {track && sound && sound.id !== track.id && <AltUpload />}
+              </div>
               {track && <DjWhyLine trackId={track.id} className="mt-0.5 text-[11.5px] text-[var(--s-dim)]" />}
             </div>
             <div className={`flex shrink-0 items-center ${isIdleLast ? "opacity-75" : ""}`}>
@@ -360,7 +402,7 @@ export default function StudioPlayerBar() {
           </div>
           <span className="s-player-sep" aria-hidden="true" />
           <div className="s-player-group">
-            <Btn icon="collapse" label={t.miniPlayer} onClick={() => void setMiniPlayer(true)} />
+            <Btn icon="pip" label={t.miniPlayer} onClick={() => void setMiniPlayer(true)} />
             <Btn icon="expand" label={t.fullPlayer} tipAlign="end" onClick={openFull} disabled={!track} />
           </div>
         </div>
