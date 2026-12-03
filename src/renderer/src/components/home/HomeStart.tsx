@@ -31,7 +31,8 @@ function HeroProgress({ active, durationMs }: { active: boolean; durationMs: num
 /**
  * The first screenful of Home: H1 time-of-day greeting with a date subtitle, and a compact now-playing strip
  * (cover, title, progress, play — the full player is the bar below, not a second copy). The strip's right side
- * shows what's next in the queue. Guests get three tiles instead of a dead hero.
+ * shows what's next in the queue: a button that opens the queue beside the page. Guests get three tiles instead of
+ * a dead hero.
  */
 export function HomeStart({ name, signedIn }: { name?: string; signedIn: boolean }) {
   const t = useT();
@@ -44,6 +45,7 @@ export function HomeStart({ name, signedIn }: { name?: string; signedIn: boolean
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
   const openFull = useUi((s) => s.openFull);
+  const openQueue = useUi((s) => s.openSideQueue);
 
   const heroTrack: Track | null = current ?? history[0] ?? null;
   const isCurrent = !!current && heroTrack?.id === current.id;
@@ -131,7 +133,7 @@ export function HomeStart({ name, signedIn }: { name?: string; signedIn: boolean
           </div>
 
           {nextTrack && (
-            <div className="home-hero-next">
+            <button type="button" onClick={openQueue} title={t.queue} className="home-hero-next">
               <span className="block h-10 w-10 shrink-0 overflow-hidden rounded-[var(--r2)] bg-white/[0.06]">
                 {nextTrack.artworkUrl ? (
                   <img src={artwork(nextTrack.artworkUrl, "large") ?? undefined} alt="" loading="lazy" draggable={false} className="h-full w-full object-cover" />
@@ -139,14 +141,15 @@ export function HomeStart({ name, signedIn }: { name?: string; signedIn: boolean
                   <span className="stipple-night block h-full w-full" />
                 )}
               </span>
-              <span className="min-w-0">
+              <span className="min-w-0 flex-1">
                 <span className="block text-[12px] font-semibold uppercase tracking-wider text-[var(--s-dim)]">{t.nextInQueue}</span>
                 <span className="block truncate text-[13px] font-medium text-text" title={nextTrack.title}>
                   {nextTrack.title}
                 </span>
                 <span className="block truncate text-[12px] text-muted">{nextTrack.artist}</span>
               </span>
-            </div>
+              <Icon name="forward" size={14} className="home-hero-next-chevron" />
+            </button>
           )}
         </div>
       ) : (

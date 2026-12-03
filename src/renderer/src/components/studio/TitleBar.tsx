@@ -23,6 +23,7 @@ function SearchBox() {
   const open = useNav((s) => s.open);
   const onSearch = useNav((s) => s.route.name === "search");
   const toast = useUi((s) => s.showToast);
+  const openPalette = useUi((s) => s.setCommandPaletteOpen);
   const history = useSettings((s) => s.searchHistory);
   const box = useRef<HTMLInputElement>(null);
   const wrap = useRef<HTMLDivElement>(null);
@@ -176,6 +177,22 @@ function SearchBox() {
               </button>
             ))}
           </div>
+          {/* the other way to get anywhere: the command palette, one key or one click away */}
+          <div className="mx-1 mt-1.5 border-t border-[var(--s-line)] pt-1.5">
+            <button
+              type="button"
+              data-search-suggestion
+              onClick={() => {
+                setFocused(false);
+                openPalette(true);
+              }}
+              className="flex w-full items-center gap-2 rounded-[var(--r2)] px-2 py-1.5 text-left text-[12px] text-muted transition-colors motion-color hover:bg-white/[0.08] hover:text-text"
+            >
+              <Icon name="sparkle" size={14} className="shrink-0 opacity-70" />
+              <span className="min-w-0 flex-1 truncate">{t.hkCommandPalette}</span>
+              <kbd className="s-kbd">Ctrl P</kbd>
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -242,7 +259,7 @@ export default function StudioTitleBar() {
       <SearchBox />
       <div className="ml-auto flex h-full items-center gap-1.5">
         <Status />
-        <button type="button" className="s-btn !px-2.5" onClick={() => setHotkeysOpen(true)} aria-label={t.hotkeysTitle} title={`${t.hotkeysTitle} (?)`}>
+        <button type="button" className="s-ib s-glass !h-[30px] !w-[30px]" onClick={() => setHotkeysOpen(true)} aria-label={t.hotkeysTitle} title={`${t.hotkeysTitle} (?)`}>
           <span aria-hidden="true" className="text-[13px] font-semibold">
             ?
           </span>

@@ -9,6 +9,7 @@ import Icon from "@/components/ui/Icon";
 import { Screen } from "@/components/ui/Screen";
 import { ErrorState } from "@/components/ui/States";
 import { useT } from "@/i18n";
+import { carouselFades } from "@/lib/carousel";
 import { dedupeRecentByAlbum } from "@/lib/homeHelpers";
 import { useVisibleTracks } from "@/lib/hidden";
 import { call } from "@/lib/sky";
@@ -64,8 +65,12 @@ function CardProgress() {
   );
 }
 
+/** the round buttons on a card's cover: one size, one glass */
+const COVER_BUTTON = "absolute grid h-8 w-8 place-items-center rounded-full bg-black/60 backdrop-blur-md transition-all duration-200";
+
 function Card({ cover, title, sub, on, playing, badge, track, progress, onClick }: { cover: string | null; title: string; sub: string; on?: boolean; playing?: boolean; badge?: string; track?: Track; progress?: number; onClick: () => void }) {
   const t = useT();
+  const go = useNav((s) => s.go);
   const liked = useLiked(track?.id);
   const canLike = useCanLike();
   const openMenu = useUi((s) => s.openMenu);
@@ -106,9 +111,9 @@ function Card({ cover, title, sub, on, playing, badge, track, progress, onClick 
               const rect = event.currentTarget.getBoundingClientRect();
               openMenu(rect.left, rect.bottom, track);
             }}
-            className="absolute bottom-2 left-2 grid h-9 w-9 place-items-center rounded-full bg-black/65 text-white opacity-0 transition-opacity group-hover:opacity-100 group-focus-within:opacity-100"
+            className={`${COVER_BUTTON} bottom-2 left-2 text-white opacity-0 group-hover:opacity-100 group-focus-within:opacity-100`}
           >
-            <span aria-hidden="true" className="text-xl leading-none">⋯</span>
+            <Icon name="more" size={16} />
           </button>
         )}
         {track && canLike && (
@@ -118,9 +123,7 @@ function Card({ cover, title, sub, on, playing, badge, track, progress, onClick 
             aria-label={liked ? t.unlike : t.like}
             aria-pressed={liked}
             title={liked ? t.unlike : t.like}
-            className={`absolute right-2 top-2 grid h-8 w-8 place-items-center rounded-full backdrop-blur-md transition-all duration-200 ${
-              liked ? "bg-black/55 text-[var(--accent)] opacity-100" : "bg-black/55 text-white opacity-0 hover:text-[var(--accent)] group-hover:opacity-100 group-focus-within:opacity-100"
-            }`}
+            className={`${COVER_BUTTON} right-2 top-2 ${liked ? "text-[var(--accent)] opacity-100" : "text-white opacity-0 hover:text-[var(--accent)] group-hover:opacity-100 group-focus-within:opacity-100"}`}
           >
             <Icon name="heart" size={16} filled={liked} />
           </button>
@@ -131,7 +134,19 @@ function Card({ cover, title, sub, on, playing, badge, track, progress, onClick 
           {title}
         </span>
       </button>
-      <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.4] text-muted">{sub}</span>
+      {/* a track's subtitle is its artist: it leads to their profile */}
+      {track ? (
+        <button
+          type="button"
+          onClick={() => go({ name: "profile", userId: track.user.id })}
+          title={sub}
+          className="mt-0.5 block max-w-full truncate text-left text-[13px] font-normal leading-[1.4] text-muted transition-colors motion-color hover:text-text hover:underline"
+        >
+          {sub}
+        </button>
+      ) : (
+        <span className="mt-0.5 block truncate text-[13px] font-normal leading-[1.4] text-muted">{sub}</span>
+      )}
     </div>
   );
 }
@@ -150,8 +165,9 @@ function Row({ title, action, onAction, children }: { title: string; action?: st
     const el = ref.current;
     if (!el) return;
     const sync = () => {
-      setCanPrev(el.scrollLeft > 4);
-      setCanNext(el.scrollLeft + el.clientWidth < el.scrollWidth - 4);
+      const { left, right } = carouselFades(el);
+      setCanPrev(left);
+      setCanNext(right);
     };
     sync();
     el.addEventListener("scroll", sync, { passive: true });
@@ -204,7 +220,8 @@ function Row({ title, action, onAction, children }: { title: string; action?: st
           )}
         </span>
       </div>
-      <div ref={ref} className="home-carousel">
+      {/* the fade masks follow the real scroll position: data-fade-left / data-fade-right (home.css) */}
+      <div ref={ref} className="home-carousel" data-fade-left={canPrev ? "" : undefined} data-fade-right={canNext ? "" : undefined}>
         {children}
       </div>
     </section>
