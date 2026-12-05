@@ -227,9 +227,16 @@ export function useShownLyrics(track: Track | null) {
   return { ...q, data, syncing: !!req && sync.isFetching };
 }
 
+/** how long the current track is played before the next one's sound is decoded: a skip rings in well before that */
+const NEXT_SETTLE_MS = 12_000;
+
 /**
- * While the words are on screen and this track is done, the next one in the queue is prepared: its words fetched and
- * synced, so they are ready when it starts. Not for a replacement upload (which one plays is decided when it starts).
+ * While the words are on screen and this track is done, the next one in the queue is prepared: its words fetched, and
+ * — once this track has played a while — its sound decoded and synced, so they are ready when it starts. Not for a
+ * replacement upload (which one plays is decided when it starts).
+ *
+ * The heavy part waits: clicking through tracks, or skipping the first few lines, would otherwise download, decode
+ * (200+ MB) and align a next track that is never played. Already-worked-out words are taken from the answers at once.
  */
 function useSyncNext(go: boolean, model: string | undefined) {
   const qc = useQueryClient();
@@ -237,12 +244,43 @@ function useSyncNext(go: boolean, model: string | undefined) {
   useEffect(() => {
     if (!go || !next || next.playability !== "ok") return;
     const stop = new AbortController();
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let giveUp: ((settled: boolean) => void) | null = null;
+    /** true once this track has played long enough (or is playing again after a pause) */
+    const settled = () =>
+      new Promise<boolean>((resolve) => {
+        const ready = () => {
+          if (stop.signal.aborted) return resolve(false);
+          // paused: nothing settles until it plays again (a check every second while paused is cheap)
+          if (usePlayer.getState().status === "playing") return resolve(true);
+          timer = setTimeout(ready, 1000);
+        };
+        giveUp = resolve;
+        // a track skipped to sometimes starts playing only after the timer would have run out
+        timer = setTimeout(ready, NEXT_SETTLE_MS);
+      });
     void (async () => {
       const l = await qc.fetchQuery({ queryKey: key(next.id), queryFn: () => lyricsOf(next), staleTime: Infinity });
       const req = syncRequest(l, next.id);
-      if (req && !stop.signal.aborted) await qc.prefetchQuery({ queryKey: syncKey(req, model), queryFn: ({ signal }) => syncLyrics(req, signal), staleTime: Infinity });
+      if (!req || stop.signal.aborted) return;
+      // worked out before (or known not to fit): the answer is in main already, no sound to decode
+      const cached = await call("lyricsSync:before", req);
+      if (stop.signal.aborted) return;
+      if (cached !== undefined) {
+        qc.setQueryData(syncKey(req, model), cached);
+        return;
+      }
+      if (!(await settled()) || stop.signal.aborted) return;
+      // react-query's signal or the track's: skipping or clicking elsewhere stops a decode already under way
+      await qc.prefetchQuery({ queryKey: syncKey(req, model), queryFn: ({ signal }) => syncLyrics(req, AbortSignal.any([signal, stop.signal])), staleTime: Infinity });
     })().catch(() => undefined);
-    return () => stop.abort();
+    return () => {
+      if (timer) clearTimeout(timer);
+      stop.abort();
+      // a decode still waiting for the track to settle is not coming: let it go
+      giveUp?.(false);
+      giveUp = null;
+    };
   }, [go, next, qc, model]);
 }
 
