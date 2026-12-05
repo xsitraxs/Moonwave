@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { artwork } from "@shared/types";
 import { getActivity, subscribeActivity } from "@/lib/activity";
 import { bgUrl, onPalette, palette, shownLook, type RGB } from "@/lib/look";
+import { subscribeFrame30 } from "@/lib/playingLoop";
 import { listen, onLevels, type Levels } from "@/lib/reactive";
 import { usePlayer, useCurrentTrack } from "@/state/player";
 import { useSettings } from "@/state/settings";
@@ -285,28 +286,28 @@ function LiquidField({ react, onReady }: { react: number; onReady: () => void })
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
 
-    // run at 30 fps (vsync-aligned) while it moves (music playing, window in front), while a new palette fades in,
-    // or while it eases into a pause or out of one
-    let raf = 0;
+    // run at 30 fps on the shared VSync ticker (lib/playingLoop) while it moves (music playing, window in
+    // front), while a new palette fades in, or while it eases into a pause or out of one — the ticker only wakes
+    // ~30 times a second however fast the display is, and stops entirely when unsubscribed here
+    let offFrame: (() => void) | null = null;
     const stop = () => {
-      if (!raf) return;
-      window.cancelAnimationFrame(raf);
-      raf = 0;
+      if (!offFrame) return;
+      offFrame();
+      offFrame = null;
     };
     const tick = (now: number) => {
-      raf = 0;
-      if (getActivity() === "hidden") return;
-      if (now - last >= 33) {
-        draw(now);
-        const moving = playingNow() && getActivity() === "active";
-        if (!moving && fade >= 1 && settled()) return;
+      if (getActivity() === "hidden") {
+        stop();
+        return;
       }
-      raf = window.requestAnimationFrame(tick);
+      draw(now);
+      const moving = playingNow() && getActivity() === "active";
+      if (!moving && fade >= 1 && settled()) stop();
     };
     const start = () => {
-      if (raf || getActivity() === "hidden") return;
+      if (offFrame || getActivity() === "hidden") return;
       last = performance.now();
-      raf = window.requestAnimationFrame(tick);
+      offFrame = subscribeFrame30(tick);
     };
     const sync = () => {
       const act = getActivity();
