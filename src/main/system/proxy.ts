@@ -5,6 +5,7 @@ import { chromeUserAgent } from "../soundcloud/session";
 import { store } from "../store";
 import { getSecret } from "../store/secrets";
 import { log } from "./log";
+import { matchesProxyChallenge, maySendCustomCredentials } from "./proxy-auth";
 import { onNetTrouble } from "./net-trouble";
 
 /**
@@ -100,7 +101,10 @@ async function logInToBuiltin() {
             session: s,
             useSessionCookies: false,
           });
-          req.on("login", (_auth, callback) => callback(p.username, p.password));
+          req.on("login", (auth, callback) => {
+            if (auth.isProxy && matchesProxyChallenge(`${p.scheme}://${p.host}:${p.port}`, auth.host, auth.port)) callback(p.username, p.password);
+            else callback();
+          });
           req.on("response", (res) => {
             res.on("data", () => undefined);
             res.on("end", () => done());
@@ -242,11 +246,13 @@ export function initProxyAuth(getUsername: () => string) {
   app.on("login", (event, _webContents, _details, authInfo, callback) => {
     if (!authInfo.isProxy) return;
     // Moonwave's own proxy logs in with the build's credentials
-    if (__SC_PROXY__ && authInfo.host === __SC_PROXY__.host) {
+    if (__SC_PROXY__ && (current?.mode === "builtin" || (current?.mode === "auto" && route === "ours")) &&
+        matchesProxyChallenge(`${__SC_PROXY__.scheme}://${__SC_PROXY__.host}:${__SC_PROXY__.port}`, authInfo.host, authInfo.port)) {
       event.preventDefault();
       callback(__SC_PROXY__.username, __SC_PROXY__.password);
       return;
     }
+    if (!maySendCustomCredentials(current?.mode, current?.mode === "custom" ? proxyRules(current.url) : null, authInfo.host, authInfo.port)) return;
     const username = getUsername();
     const password = getSecret("proxyPassword");
     if (!username || password === null) return;

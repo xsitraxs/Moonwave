@@ -51,6 +51,11 @@ import { previewTrackPopup, trackPopup } from "./system/track-popup";
 import * as updater from "./system/updater";
 import { createMainWindow, isAppUrl, send, setMiniWindow } from "./windows/main-window";
 
+// No renderer needs webviews, including popups created by third-party sign-in pages.
+app.on("web-contents-created", (_event, contents) => {
+  contents.on("will-attach-webview", (event) => event.preventDefault());
+});
+
 let main: BrowserWindow | null = null;
 let quitting = false;
 /** the last playback state the page reported (tray, taskbar buttons, popup preview) */

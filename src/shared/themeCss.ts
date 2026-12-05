@@ -397,7 +397,7 @@ function isAllowedProperty(property: string): boolean {
 // ---- selectors ------------------------------------------------------------------------------------------------------
 
 /** `:root`, `html` and `body` are outside any theme's container: a theme that names them is trying to be the page. */
-const ESCAPES_SCOPE = /(^|[\s,>+~])(html|body|:root)(?=$|[\s,>+~.:#[])/i;
+const ESCAPES_SCOPE = /(^|[\s,>+~(])(html|body|:root)(?=$|[\s,>+~.:#[)])/i;
 
 /**
  * A selector is accepted when it is a normal descendant chain without escapes out of the container. Every compound is
@@ -411,7 +411,7 @@ function scopeSelectors(selectorText: string): { selectors: string[]; reason: st
   for (const part of parts) {
     if (part.length > 300) return { selectors: [], reason: "selector longer than 300 characters" };
     if (/[@{}]/.test(part)) return { selectors: [], reason: "selector with a @-rule or a block in it" };
-    if (ESCAPES_SCOPE.test(part)) return { selectors: [], reason: "selector outside the theme's container (html, body, :root)" };
+    if (ESCAPES_SCOPE.test(decodeCssEscapes(part))) return { selectors: [], reason: "selector outside the theme's container (html, body, :root)" };
     // a leading combinator is harmless once scoped, but a bare "*" would restyle everything: both are still inside
     out.push(`${THEME_SCOPE} ${part}`);
   }
