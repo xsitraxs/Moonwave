@@ -14,7 +14,12 @@ let tray: Tray | null = null;
 let info: PlayerInfo = { track: null, playing: false };
 let deps: { window: () => BrowserWindow | null; command: (c: PlayerCommand) => void; quit: () => void } | null = null;
 
-export const appIcon = () => nativeImage.createFromPath(iconPath);
+/**
+ * The app's picture, read and decoded from disk once: every window, the tray, a track notification and a social popup
+ * ask for it (resize() returns a new image, nothing changes this one).
+ */
+let cachedAppIcon: NativeImage | null = null;
+export const appIcon = (): NativeImage => (cachedAppIcon ??= nativeImage.createFromPath(iconPath));
 
 export function showWindow(win: BrowserWindow | null) {
   if (!win) return;

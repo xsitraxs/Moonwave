@@ -22,11 +22,12 @@
 @import "@fontsource/onest/cyrillic-600.css";
 @import "@fontsource/rubik-wet-paint/cyrillic-400.css";
 
-/* the full font (the site ships a Latin-only subset; titles here can be anything) */
+/* the full font (the site ships a Latin-only subset; titles here can be anything). woff2, not the 224 KB OTF it was
+   cut from: 43 KB over the wire and in the bundle; swap, so a title never waits for it (block held the text back) */
 @font-face {
   font-family: "Midnight Creepy";
-  src: url("../../../../assets/fonts/midnight-creepy.otf") format("opentype");
+  src: url("../../../../assets/fonts/midnight-creepy.woff2") format("woff2");
   font-weight: 400;
   font-style: normal;
-  font-display: block;
+  font-display: swap;
 }

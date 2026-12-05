@@ -2,7 +2,6 @@ import { Suspense, lazy, useState, type ReactNode } from "react";
 import { MotionConfig, motion } from "framer-motion";
 import LivingBackdrop from "@/components/deco/LivingBackdrop";
 import { enter } from "@/lib/motion";
-import SvgDefs from "@/components/deco/SvgDefs";
 import MiniPlayer from "@/components/studio/MiniPlayer";
 import StudioPlayerBar from "@/components/studio/PlayerBar";
 import StudioQueue from "@/components/studio/Queue";
@@ -132,10 +131,12 @@ export default function App() {
   const hotkeysOpen = useUi((s) => s.hotkeysOpen);
   const roomOpen = useRoomSheet((s) => s.open);
   const sendOpen = useSocial((s) => Boolean(s.sending ?? s.sendingPlaylist));
-  if (mini) return <MotionConfig reducedMotion="user"><SvgDefs /><MiniPlayer /><Toast /></MotionConfig>;
+  if (mini) return <MotionConfig reducedMotion="user"><MiniPlayer /><Toast /></MotionConfig>;
   return (
     <MotionConfig reducedMotion="user">
-      <SvgDefs />
+      {/* the studio design overrides every filter these SVG defs were for (styles/studio.css) and a theme's CSS may not
+          name one (url() is refused in shared/themeCss.ts): the trees are not mounted, the file stays for the night
+          design's markup if it ever comes back (components/deco/SvgDefs.tsx) */}
       <LivingBackdrop />
       <TrackMenu />
       <PlaylistPicker />

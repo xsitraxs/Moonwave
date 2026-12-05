@@ -7,7 +7,7 @@ import { scSession } from "./session";
 import { prefs } from "../store";
 import { pickTranscoding } from "./stream";
 import { cachedAlternatives, rememberAlternatives } from "./alternatives";
-import { byArtist, consensusMatches, extraWords, rankBySound, rankCandidates, searchQueries, shortlist, waveSimilarity, type Candidate, type Heard, type MatchInput } from "./match";
+import { byArtist, consensusMatches, extraWords, onGrid, rankBySound, rankCandidates, searchQueries, shortlist, waveSimilarity, type Candidate, type Heard, type MatchInput } from "./match";
 
 const PAGE = 50;
 const TRACK_META_LIMIT = 4000;
@@ -16,6 +16,10 @@ const ITEM_TTL = 5 * 60_000;
 const KNOWN_LIMIT = 20_000;
 /** a playlist's ids and its full tracks can be hundreds of kilobytes: forget the least recently used ones */
 const PLAYLIST_LIMIT = 20;
+/** sndcdn waveform files never change: a few of them are kept, so a second search for another upload reads no JSON */
+const WAVEFORM_LIMIT = 100;
+/** the CDN is not behind ScHttp's 4 slots: a search compares at most this many waveforms at a time */
+const WAVE_FETCHES = 6;
 /** importing: another service's length differs from SoundCloud's by up to this many seconds (another master, silence) */
 const IMPORT_TOLERANCE = 4;
 /** …and an upload this far off may still be the song, to choose by hand */
@@ -51,6 +55,8 @@ export class WebSessionProvider implements MusicProvider {
   private meId: number | null = null;
   /** every track seen recently, so a shuffled queue fills itself without asking SoundCloud again */
   private known = new Map<number, Track>();
+  /** waveform peaks by their (immutable) sndcdn URL: another search for another upload reads no JSON again */
+  private waveforms = new Map<string, number[]>();
 
   constructor(
     private readonly http: ScHttp,
@@ -76,8 +82,10 @@ export class WebSessionProvider implements MusicProvider {
       if (this.known.size > KNOWN_LIMIT) this.known.delete(this.known.keys().next().value!);
     }
     if (track && raw?.media?.transcodings && raw.track_authorization) {
-      if (this.streamMeta.size > TRACK_META_LIMIT) this.streamMeta.delete(this.streamMeta.keys().next().value!);
+      // a true LRU like `known`: re-reading a track refreshes its place, the least recently used one goes
+      this.streamMeta.delete(track.id);
       this.streamMeta.set(track.id, { transcodings: raw.media.transcodings, auth: raw.track_authorization });
+      if (this.streamMeta.size > TRACK_META_LIMIT) this.streamMeta.delete(this.streamMeta.keys().next().value!);
     }
     return track;
   }
@@ -86,20 +94,31 @@ export class WebSessionProvider implements MusicProvider {
     return raws.map((r) => this.track(r)).filter((t): t is Track => t !== null);
   }
 
-  /** Full tracks by id, in the given order (deleted or private ones are left out). api-v2 takes 50 ids at a time. */
+  /**
+   * Full tracks by id, in the given order (deleted or private ones are left out). api-v2 takes 50 ids at a time; the
+   * batches of one call go out in parallel (ScHttp keeps it to 4 requests at a time), and an id listed twice is asked
+   * for once.
+   */
   private async tracksById(ids: number[]): Promise<Track[]> {
     const found = new Map<number, Track>();
     for (const id of ids) {
       const t = this.known.get(id);
-      if (t) found.set(id, t);
+      if (!t) continue;
+      found.set(id, t);
+      // it is in use again: the end of the LRU order, so a long queue's older tracks are not forgotten first
+      this.known.delete(id);
+      this.known.set(id, t);
     }
-    const missing = ids.filter((id) => !found.has(id));
-    for (let i = 0; i < missing.length; i += PAGE) {
-      const chunk = missing.slice(i, i + PAGE);
-      const res = await this.http.json<RawTrack[]>("/tracks", { ids: chunk.join(",") }, { ttl: ITEM_TTL });
-      if (!Array.isArray(res)) apiChanged("/tracks?ids is not a list");
-      for (const t of this.tracks(res)) found.set(t.id, t);
-    }
+    const missing = [...new Set(ids.filter((id) => !found.has(id)))];
+    const chunks: number[][] = [];
+    for (let i = 0; i < missing.length; i += PAGE) chunks.push(missing.slice(i, i + PAGE));
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        const res = await this.http.json<RawTrack[]>("/tracks", { ids: chunk.join(",") }, { ttl: ITEM_TTL });
+        if (!Array.isArray(res)) apiChanged("/tracks?ids is not a list");
+        for (const t of this.tracks(res)) found.set(t.id, t);
+      }),
+    );
     return ids.map((id) => found.get(id)).filter((t): t is Track => !!t);
   }
 
@@ -180,21 +199,28 @@ export class WebSessionProvider implements MusicProvider {
     };
     // the original's loudness curve: with it the sound decides which upload is the same recording
     const originalWave = raw.waveform_url ? await this.getWaveform(raw.waveform_url).catch(() => null) : null;
+    // …on its 100 ms grid once for the whole search, not once per candidate
+    const originalGrid = originalWave ? onGrid(originalWave, original.durationMs) : null;
     const seen = new Map<number, Candidate>();
     const waves = new Map<number, string>();
     // uploads already compared by sound (a waveform is fetched once per upload)
     const compared = new Map<number, Heard | null>();
     const rank = async (): Promise<Candidate[]> => {
-      if (!originalWave) return rankCandidates(original, [...seen.values()], tolerance);
+      const grid = originalGrid;
+      if (!grid) return rankCandidates(original, [...seen.values()], tolerance);
       // the closest-worded uploads, compared by sound
       const fresh = shortlist(original, [...seen.values()], tolerance, deep ? 24 : 16).filter((c) => !compared.has(c.id));
-      await Promise.all(
-        fresh.map(async (c) => {
+      // a pool of WAVE_FETCHES workers: the CDN is fetched directly, so a burst of 24 would be one for each
+      let next = 0;
+      const worker = async () => {
+        while (next < fresh.length) {
+          const c = fresh[next++]!;
           const url = waves.get(c.id);
           const wave = url ? await this.getWaveform(url).catch(() => null) : null;
-          compared.set(c.id, wave ? { c, wave, fit: waveSimilarity(originalWave, original.durationMs, wave, c.durationMs) } : null);
-        }),
-      );
+          compared.set(c.id, wave ? { c, wave, fit: waveSimilarity(grid, original.durationMs, wave, c.durationMs) } : null);
+        }
+      };
+      await Promise.all(Array.from({ length: Math.min(WAVE_FETCHES, fresh.length) }, worker));
       const heard = [...compared.values()].filter((x): x is Heard => !!x);
       const bySound = rankBySound(original, heard, tolerance);
       // nothing like the original's curve: the same file uploaded by several people
@@ -494,6 +520,13 @@ export class WebSessionProvider implements MusicProvider {
 
   /** Waveform peaks scaled to 0..1. Newer tracks have JSON; old ones point at a PNG with a JSON twin. */
   async getWaveform(url: string): Promise<number[]> {
+    const hit = this.waveforms.get(url);
+    if (hit) {
+      // in use again: the end of the LRU order
+      this.waveforms.delete(url);
+      this.waveforms.set(url, hit);
+      return hit;
+    }
     const parsed = new URL(url);
     if (parsed.protocol !== "https:" || !parsed.hostname.endsWith(".sndcdn.com")) throw new ScError("not_found", "not a waveform URL");
     const candidates = parsed.pathname.endsWith(".png") ? [url.replace(/\.png(\?.*)?$/, ".json"), url] : [url];
@@ -504,8 +537,14 @@ export class WebSessionProvider implements MusicProvider {
         if (!res.ok) continue;
         const data = (await res.json()) as { height?: number; samples?: number[] };
         if (!Array.isArray(data.samples) || !data.samples.length) continue;
-        const max = data.height || Math.max(...data.samples) || 1;
-        return data.samples.map((s) => Math.max(0, Math.min(1, s / max)));
+        // a loop, not Math.max(...samples): ~1800 arguments is a call stack spent on nothing
+        let peak = 0;
+        for (const s of data.samples) if (s > peak) peak = s;
+        const max = data.height || peak || 1;
+        const scaled = data.samples.map((s) => Math.max(0, Math.min(1, s / max)));
+        if (this.waveforms.size >= WAVEFORM_LIMIT) this.waveforms.delete(this.waveforms.keys().next().value!);
+        this.waveforms.set(url, scaled);
+        return scaled;
       } catch {
         /* try the next candidate */
       }
@@ -530,14 +569,14 @@ export class WebSessionProvider implements MusicProvider {
   async like(trackId: number): Promise<void> {
     await this.http.json(`/users/${await this.myId()}/track_likes/${trackId}`, {}, { method: "PUT", auth: "required" });
     this.liked?.add(trackId);
-    // the likes list was cached for a minute: show the new like right away
-    this.http.clearCache();
+    // the likes list was cached for a minute: show the new like right away (track metadata stays cached)
+    this.http.clearListCache();
   }
 
   async unlike(trackId: number): Promise<void> {
     await this.http.json(`/users/${await this.myId()}/track_likes/${trackId}`, {}, { method: "DELETE", auth: "required" });
     this.liked?.delete(trackId);
-    this.http.clearCache();
+    this.http.clearListCache();
   }
 
   /** what the user follows, read once per session and kept up to date by follow / unfollow */
@@ -558,13 +597,13 @@ export class WebSessionProvider implements MusicProvider {
     // The create verb for following is POST, not PUT. SoundCloud's web client endpoint table sends myFollowingsCreate as POST to /me/followings/:id and myFollowingsDelete as DELETE — a live DELETE works while a live PUT answers 404 with an empty body, i.e. the PUT route simply doesn't exist. Likes differ: the like endpoint uses PUT. A POST gets stopped by bot protection instead (403 + DataDome = the "verify" code), which is what the check dialog is for.
     await this.http.json(`/me/followings/${userId}`, {}, { method: "POST", auth: "required" });
     this.followed?.add(userId);
-    // the followings list was cached for a minute: show the new follow right away
-    this.http.clearCache();
+    // the followings list was cached for a minute: show the new follow right away (track metadata stays cached)
+    this.http.clearListCache();
   }
 
   async unfollow(userId: number): Promise<void> {
     await this.http.json(`/me/followings/${userId}`, {}, { method: "DELETE", auth: "required" });
     this.followed?.delete(userId);
-    this.http.clearCache();
+    this.http.clearListCache();
   }
 }
