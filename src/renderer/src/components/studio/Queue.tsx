@@ -1,5 +1,5 @@
 import { restoreQueueTail } from "@/state/queue";
-import { Fragment, memo, useCallback, useRef, useState, type KeyboardEvent } from "react";
+import { Fragment, memo, useCallback, useRef, useState, type KeyboardEvent, type UIEvent } from "react";
 import type { Playlist, QueueSource, Track } from "@shared/types";
 import { artwork } from "@shared/types";
 import { queryClient } from "@/api/queries";
@@ -16,7 +16,9 @@ import { createPlaylist } from "@/lib/playlists";
 import RoomPanel from "../room/RoomPanel";
 import Icon from "../ui/Icon";
 
-const SHOWN = 200;
+const INITIAL_SHOWN = 60;
+const STEP_SHOWN = 60;
+const MAX_SHOWN = 200;
 
 /** "Playing from …": the list the queue came from, in words. */
 export function useSourceLabel(): string | null {
@@ -128,7 +130,7 @@ const Item = memo(function Item({ track, index, alt, dragging, over, below, onDr
 });
 
 /** What is playing and what comes next; drag to reorder (or Alt+↑/↓), Delete removes, double-click plays. */
-export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}) {
+export function QueueList({ showCurrent = true, shownLimit = MAX_SHOWN }: { showCurrent?: boolean; shownLimit?: number } = {}) {
   const t = useT();
   const queue = usePlayer((s) => s.queue);
   const index = usePlayer((s) => s.index);
@@ -161,7 +163,8 @@ export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}
   }, []);
 
   const current = queue[index];
-  const upcoming = queue.slice(index + 1, index + 1 + SHOWN);
+  const limit = Math.min(MAX_SHOWN, Math.max(INITIAL_SHOWN, shownLimit));
+  const upcoming = queue.slice(index + 1, index + 1 + limit);
   const more = queue.length - (index + 1) + pending;
   const firstDj = upcoming.findIndex((tr) => reasons[tr.id] !== undefined);
   const djHead = firstDj < 0 ? -1 : index + 1 + firstDj;
@@ -302,11 +305,29 @@ function DjStrip() {
 export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
   const t = useT();
   const [tab, setTab] = useState<"next" | "history">("next");
+  const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
+  const [windowState, setWindowState] = useState<{ trackId: number | null; shown: number }>({ trackId: currentId, shown: INITIAL_SHOWN });
+  const shown = windowState.trackId === currentId ? windowState.shown : INITIAL_SHOWN;
+  const upcomingTotal = usePlayer((s) => Math.max(0, s.queue.length - (s.index + 1)));
   const autopilot = useSettings((s) => s.prefs.autopilot);
   const setPref = useSettings((s) => s.setPref);
   const djActive = useDj((s) => s.active);
   const hasUpcoming = usePlayer((s) => s.queue.length > s.index + 1 || s.pending.length > 0);
   const toast = useUi((s) => s.showToast);
+
+  const onListScroll = useCallback(
+    (e: UIEvent<HTMLDivElement>) => {
+      if (tab !== "next" || shown >= MAX_SHOWN || shown >= upcomingTotal) return;
+      const el = e.currentTarget;
+      if (el.scrollTop + el.clientHeight >= el.scrollHeight - 240) {
+        setWindowState((prev) => ({
+          trackId: currentId,
+          shown: Math.min(MAX_SHOWN, (prev.trackId === currentId ? prev.shown : INITIAL_SHOWN) + STEP_SHOWN),
+        }));
+      }
+    },
+    [tab, shown, upcomingTotal, currentId],
+  );
   const clearWithUndo = () => {
     const { queue, index, pending, source, autoFrom } = usePlayer.getState();
     const upcoming = queue.slice(index + 1);
@@ -368,7 +389,7 @@ export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
         </div>
       )}
       {tab === "next" && <DjStrip />}
-      <div className="min-h-0 flex-1 overflow-y-auto pr-1">{tab === "next" ? <QueueList showCurrent={showCurrent} /> : <History />}</div>
+      <div onScroll={onListScroll} className="min-h-0 flex-1 overflow-y-auto pr-1">{tab === "next" ? <QueueList showCurrent={showCurrent} shownLimit={shown} /> : <History />}</div>
       <button type="button" role="switch" aria-checked={autopilot} onClick={() => setPref("autopilot", !autopilot)} className="s-row mt-2 w-full text-left">
         <Icon name="radio" size={17} className="text-muted" />
         <span>
@@ -381,13 +402,15 @@ export function QueuePanel({ showCurrent = true }: { showCurrent?: boolean }) {
   );
 }
 
-/** Studio: the queue on the right of the window, next to the page. */
+/** Studio: the queue on the right of the window, next to the page. Unmounted once closed so hidden queue changes cost zero renders. */
 export default function StudioQueue() {
   const t = useT();
+  const queuePhase = useUi((s) => s.queuePhase);
   const inRoom = useRoom((s) => !!s.room);
   const sideQueue = useUi((s) => s.sideQueue);
   const fullOpen = useUi((s) => s.fullOpen);
   const closeSideQueue = useUi((s) => s.closeSideQueue);
+  if (queuePhase === "closed") return null;
   const inert = !sideQueue || fullOpen;
   const onAsideKey = (e: KeyboardEvent) => {
     if (e.key === "Escape") {

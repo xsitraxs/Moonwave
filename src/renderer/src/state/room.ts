@@ -270,19 +270,25 @@ function take(s: RoomState) {
   useRoom.setState(s);
   // server confirmed (or changed) the playing state: the guest's optimistic override is no longer needed
   if (s.room) guestPaused = false;
-  if (s.room && !was) roomPlayer.enter(remote);
-  if (!s.room && was) {
-    // stop polling: follow() just returns early on !room, but the timer keeps firing twice a second
-    window.clearInterval(timer);
-    timer = 0;
-    roomPlayer.leave();
-    full.clear();
-    putting = 0;
-    loaded = 0;
-    applied = null;
-    readyFor = 0;
-    guestPaused = false;
-    if (s.closed) toast(t.roomClosed);
+  if (s.room && !was) {
+    roomPlayer.enter(remote);
+    if (!timer) timer = window.setInterval(follow, 500);
+  }
+  if (!s.room) {
+    if (timer) {
+      window.clearInterval(timer);
+      timer = 0;
+    }
+    if (was) {
+      roomPlayer.leave();
+      full.clear();
+      putting = 0;
+      loaded = 0;
+      applied = null;
+      readyFor = 0;
+      guestPaused = false;
+      if (s.closed) toast(t.roomClosed);
+    }
     return;
   }
   follow();
@@ -292,8 +298,6 @@ export function initRoom() {
   void call("room:state")
     .then(take)
     .catch(() => undefined);
-  window.clearInterval(timer);
-  timer = window.setInterval(follow, 500);
 }
 
 /** The room's actions for its panel and dialogs. */

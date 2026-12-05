@@ -330,10 +330,17 @@ export function strictTextScore(original: MatchInput, c: Candidate, toleranceSec
 
 const STEP_MS = 100;
 
-/** A waveform's loudness on a 100 ms grid, 0..1 by its own loudest point (SoundCloud spreads any length over ~1800 samples). */
-function onGrid(samples: number[], durationMs: number): Float64Array {
+/**
+ * A waveform's loudness on a 100 ms grid, 0..1 by its own loudest point (SoundCloud spreads any length over ~1800
+ * samples). Exported so a search computes the original's grid once for all its candidates (web-session-provider.ts),
+ * and so a grid already made can be passed to waveSimilarity again.
+ */
+export function onGrid(samples: ArrayLike<number>, durationMs: number): Float64Array {
   let max = 0;
-  for (const s of samples) if (s > max) max = s;
+  for (let i = 0; i < samples.length; i++) {
+    const s = samples[i]!;
+    if (s > max) max = s;
+  }
   max ||= 1;
   const n = Math.max(1, Math.floor(durationMs / STEP_MS));
   const out = new Float64Array(n);
@@ -356,26 +363,28 @@ export interface WaveFit {
   shiftMs: number;
 }
 
-/** How alike two waveforms are: their loudness curves on one time grid, shifted by up to ±maxShiftMs to line up. */
-export function waveSimilarity(a: number[], aMs: number, b: number[], bMs: number, maxShiftMs = 2500): WaveFit {
-  const A = onGrid(a, aMs);
-  const B = onGrid(b, bMs);
+/**
+ * The same curves shifted by up to ±maxShiftMs, at their best offset: over the samples both grids have at that
+ * offset, and summing in index order, so the result is the same as the unclamped loop it replaces.
+ */
+export function gridSimilarity(A: Float64Array, B: Float64Array, maxShiftMs = 2500): WaveFit {
   let best: WaveFit = { corr: -1, mad: 1, shiftMs: 0 };
   const maxShift = Math.round(maxShiftMs / STEP_MS);
   for (let s = -maxShift; s <= maxShift; s++) {
-    let n = 0;
+    // the overlap in both directions, so the inner loop needs no bounds check on every sample
+    const start = Math.max(0, -s);
+    const end = Math.min(A.length, B.length - s);
+    const n = end - start;
+    if (n < 50) continue;
     let sa = 0;
     let sb = 0;
     let saa = 0;
     let sbb = 0;
     let sab = 0;
     let diff = 0;
-    for (let i = 0; i < A.length; i++) {
-      const j = i + s;
-      if (j < 0 || j >= B.length) continue;
+    for (let i = start; i < end; i++) {
       const x = A[i]!;
-      const y = B[j]!;
-      n++;
+      const y = B[i + s]!;
       sa += x;
       sb += y;
       saa += x * x;
@@ -383,13 +392,23 @@ export function waveSimilarity(a: number[], aMs: number, b: number[], bMs: numbe
       sab += x * y;
       diff += Math.abs(x - y);
     }
-    if (n < 50) continue;
     const va = saa / n - (sa / n) ** 2;
     const vb = sbb / n - (sb / n) ** 2;
     const corr = va > 1e-6 && vb > 1e-6 ? (sab / n - (sa / n) * (sb / n)) / Math.sqrt(va * vb) : 0;
     if (corr > best.corr) best = { corr, mad: diff / n, shiftMs: s * STEP_MS };
   }
   return best;
+}
+
+/**
+ * How alike two waveforms are: their loudness curves on one time grid, shifted by up to ±maxShiftMs to line up.
+ * A curve already on its grid (a Float64Array from onGrid) is taken as it is, so a search that compares one original
+ * with many uploads can pass the original's grid every time instead of making it again.
+ */
+export function waveSimilarity(a: number[] | Float64Array, aMs: number, b: number[] | Float64Array, bMs: number, maxShiftMs = 2500): WaveFit {
+  const A: Float64Array = a instanceof Float64Array ? a : onGrid(a, aMs);
+  const B: Float64Array = b instanceof Float64Array ? b : onGrid(b, bMs);
+  return gridSimilarity(A, B, maxShiftMs);
 }
 
 /**
@@ -462,16 +481,22 @@ export interface Heard {
 export function consensusMatches(original: MatchInput, heard: Heard[], toleranceSec: number): Candidate[] {
   const ok = (h: Heard) =>
     h.fit.corr >= 0.6 && Math.abs(original.durationMs - h.c.durationMs) <= 1000 && strictTextScore(original, h.c, toleranceSec) > 0;
+  // per upload, once: the words (strictTextScore runs a good few regexes), the uploader's name, and the grid of its
+  // curve — the nested loop below compares every pair, so none of these may be worked out again in it
+  const passed = heard.map(ok);
+  const uploader = heard.map((h) => normalize(h.c.uploader));
+  const grids = new Array<Float64Array | null>(heard.length).fill(null);
+  const grid = (i: number) => (grids[i] ??= onGrid(heard[i]!.wave, heard[i]!.c.durationMs));
   const picked = new Map<number, Heard>();
   for (let i = 0; i < heard.length; i++)
     for (let j = i + 1; j < heard.length; j++) {
       const a = heard[i]!;
       const b = heard[j]!;
-      if (normalize(a.c.uploader) === normalize(b.c.uploader)) continue;
-      if (!ok(a) && !ok(b)) continue;
-      const same = waveSimilarity(a.wave, a.c.durationMs, b.wave, b.c.durationMs);
+      if (uploader[i] === uploader[j]) continue;
+      if (!passed[i] && !passed[j]) continue;
+      const same = gridSimilarity(grid(i), grid(j));
       if (same.corr < 0.97 || same.mad > 0.025 || Math.abs(same.shiftMs) > 500) continue;
-      for (const h of [a, b]) if (ok(h)) picked.set(h.c.id, h);
+      for (const [k, h] of [[i, a], [j, b]] as const) if (passed[k]) picked.set(h.c.id, h);
     }
   return [...picked.values()].sort((x, y) => y.fit.corr - x.fit.corr).map((h) => h.c);
 }

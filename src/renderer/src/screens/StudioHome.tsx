@@ -245,9 +245,11 @@ function RowError({ title, error, retry }: { title: string; error: unknown; retr
   return <section className="mb-7"><Heading title={title} /><ErrorState compact error={error} onRetry={retry} /></section>;
 }
 
+const EMPTY_PROGRESS: Record<string, number> = {};
+
 function TrackCards({ tracks, resume = false }: { tracks: Track[]; resume?: boolean }) {
   const t = useT();
-  const savedProgress = useSettings((s) => s.trackProgress);
+  const savedProgress = useSettings((s) => (resume ? s.trackProgress : EMPTY_PROGRESS));
   const currentId = usePlayer((s) => s.queue[s.index]?.id ?? null);
   const playing = usePlayer((s) => s.status === "playing" || s.status === "loading");
   return (
@@ -265,7 +267,7 @@ function TrackCards({ tracks, resume = false }: { tracks: Track[]; resume?: bool
           progress={resume && tr.durationMs > 0 ? (savedProgress[`t:${tr.id}`] ?? 0) / (tr.durationMs / 1000) : undefined}
           onClick={() => {
             if (tr.id === currentId) return player.toggle();
-            const position = resume && !inRoom() ? savedProgress[`t:${tr.id}`] : undefined;
+            const position = resume && !inRoom() ? useSettings.getState().trackProgress[`t:${tr.id}`] : undefined;
             const startAt = position && Number.isFinite(position) && position > 0 && position < tr.durationMs / 1000 - 5 ? position : undefined;
             player.playFrom(tracks, i, STATIC, startAt);
           }}

@@ -4,7 +4,8 @@ import { hasLyricsWords, lyricsPhase } from "@shared/lyricsState";
 import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion } from "framer-motion";
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { artwork, isLocalTrack, type Lyrics, type Playlist, type Track } from "@shared/types";
-import { analyser, currentTime } from "@/audio/engine";
+import { currentTime } from "@/audio/engine";
+import { acquireAudioConsumer, getAudioFrame } from "@/lib/audioFrame";
 import { DjVotes, DjWhyLine } from "@/components/dj/bits";
 import { useT } from "@/i18n";
 import { enter, exit, slowMove } from "@/lib/motion";
@@ -29,7 +30,7 @@ import Icon, { type IconName } from "../ui/Icon";
 import { WindowButtons } from "../chrome/TitleBar";
 import { QueuePanel, useSourceLabel } from "../studio/Queue";
 import PlaylistCover from "../playlists/PlaylistCover";
-import { outlinePoint, spectrum } from "./CoverRing";
+import { outlinePoint } from "./CoverRing";
 import { LyricsEmptyState, LyricsSource, LyricsSyncHint, ManualSearch, useShownLyrics } from "./LyricsPanel";
 import { BottomSpectrum, SpectrumPopover } from "./Spectrum";
 import { AddToPlaylistButton, AlternateUploadPill, LikeButton, PlayButton } from "./PlayerBar";
@@ -61,26 +62,81 @@ const Halo = memo(function Halo({ track, size, bottomReach }: { track: Track; si
   const gap = Math.round(size * 0.04);
   const pad = gap + reach + 6;
   const box = size + pad * 2;
-  const levels = useRef(new Float32Array(BANDS));
-  const buf = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const releaseAudio = useRef<(() => void) | null>(null);
   // Spectrum settings: rays here only when the sound is drawn around the cover
   const look = useSettings((s) => s.prefs.spectrum);
   const rays = look.place === "cover" || look.place === "both";
+  // Fewer rays than before: a calm crown, not a barcode. The track follows the cover's own outline (radius
+  // COVER_R + gap), so the gap under every ray is the same all the way round, corners included; the rounded
+  // caps + tip fade keep the ends soft. The cover stays the subject.
+  const n = Math.round(size * (look.style === "bars" ? 0.21 : 0.3));
+
+  // Ray geometry precomputed once per size: base point, outward normal, the reach cap (with the bottomReach
+  // interpolation below the cover already applied) and the band each ray shows — so the frame callback does no
+  // trigonometry and no outline maths at all.
+  const geo = useMemo(() => {
+    const s = 2;
+    const px = new Float32Array(n);
+    const py = new Float32Array(n);
+    const nx = new Float32Array(n);
+    const ny = new Float32Array(n);
+    const cap = new Float32Array(n);
+    const bandIdx = new Uint8Array(n);
+    const corner = (COVER_R + gap) * s;
+    for (let i = 0; i < n; i++) {
+      // the band index is phase-shifted a quarter turn: the bass band (m = 0, the long rays) meets the top centre
+      // and the treble (m = 1) the bottom centre, so the envelope mirrors across the cover's vertical axis and
+      // the left and right sides read as mirror images instead of a loud top-left / quiet bottom-right diagonal
+      const m = Math.abs((((i / n - 0.125) * 2 + 1) % 2) - 1);
+      bandIdx[i] = Math.min(BANDS - 1, Math.floor(m * BANDS * 0.85));
+      const [x, y, ox, oy] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, corner);
+      px[i] = x;
+      py[i] = y;
+      nx[i] = ox;
+      ny[i] = oy;
+      // below the cover the rays ease in to `bottomReach` (the title buffer minus the air kept for peak bass):
+      // the limit interpolates with the normal's downward part, so there is no step between side and bottom rays
+      const down = Math.max(0, oy);
+      cap[i] = (bottomReach == null ? reach : reach + (bottomReach - reach) * down) * s;
+    }
+    return { px, py, nx, ny, cap, bandIdx };
+  }, [size, gap, pad, n, bottomReach, reach]);
+
+  // per-frame scratch (ray lengths, colour buckets), kept in a ref and reused — never allocated in the frame pass
+  const scratch = useRef<{ len: Float32Array; bucket: Int16Array; active: Uint8Array; activeList: Uint8Array } | null>(null);
+
+  // The colour strings, prebuilt: 32 quantized alpha steps for white and for the accent (rebuilt only when the
+  // accent changes), so a frame allocates no colour strings at all.
+  const tables = useRef<{ accent: string; white: string[]; accentCols: string[]; clearWhite: string; clearAccent: string } | null>(null);
+  const colorTables = (accent: string) => {
+    let tab = tables.current;
+    if (!tab || tab.accent !== accent) {
+      tab = {
+        accent,
+        white: Array.from({ length: 32 }, (_, i) => `rgba(255,255,255,${(i / 31).toFixed(3)})`),
+        accentCols: Array.from({ length: 32 }, (_, i) => `rgba(${accent},${(i / 31).toFixed(3)})`),
+        clearWhite: "rgba(255,255,255,0)",
+        clearAccent: `rgba(${accent},0)`,
+      };
+      tables.current = tab;
+    }
+    return tab;
+  };
 
   usePlayingLoop(
-    () => {
+    (now) => {
       const cv = canvas.current;
       if (!cv) return;
       const g = cv.getContext("2d")!;
       const s = 2;
       // no analyser (no chain to listen to): the drawing keeps its resting look
-      const node = analyser();
-      if (!node) return;
-      buf.current ??= new Uint8Array(node.frequencyBinCount);
-      spectrum(node, buf.current, levels.current);
-      const lv = levels.current;
+      releaseAudio.current ??= acquireAudioConsumer();
+      const frame = getAudioFrame(now);
+      if (!frame) return;
+      const lv = frame.bands;
       g.clearRect(0, 0, cv.width, cv.height);
       const accent = accentRgbNow();
+      const tab = colorTables(accent);
       const bass = (lv[1]! + lv[2]! + lv[3]!) / 3;
       const c = (pad + size / 2) * s;
       const bloom = g.createRadialGradient(c, c, size * 0.28 * s, c, c, size * 0.9 * s);
@@ -89,55 +145,102 @@ const Halo = memo(function Halo({ track, size, bottomReach }: { track: Track; si
       g.fillStyle = bloom;
       g.fillRect(0, 0, cv.width, cv.height);
       if (!rays) return;
-      // Fewer rays than before: a calm crown, not a barcode. The track follows the cover's own outline (radius
-      // COVER_R + gap), so the gap under every ray is the same all the way round, corners included; the rounded
-      // caps + tip fade keep the ends soft. The cover stays the subject.
-      const n = Math.round(size * (look.style === "bars" ? 0.21 : 0.3));
       g.lineWidth = (look.style === "bars" ? 3.4 : 1.6) * s;
       g.lineCap = "round";
-      const corner = (COVER_R + gap) * s;
+      const { px, py, nx, ny, cap, bandIdx } = geo;
+      if (!scratch.current || scratch.current.len.length !== n) {
+        scratch.current = { len: new Float32Array(n), bucket: new Int16Array(n), active: new Uint8Array(64), activeList: new Uint8Array(64) };
+      }
+      const { len, bucket, active, activeList } = scratch.current;
+      const dots = look.style === "dots";
+      // first pass: each ray's length and its quantized colour bucket (0..31 white, 32..63 accent). A long
+      // bars/lines ray keeps its own per-ray gradient (bucket -1): its tip fade depends on its own length, so a
+      // shared flat stroke or a fixed-radius mask would fade it at the wrong place. Short rays (the resting
+      // ticks of a quiet passage) are flat — a fade over a few pixels under a round cap reads identically.
+      let activeCount = 0;
+      active.fill(0);
       for (let i = 0; i < n; i++) {
-        // the band index is phase-shifted a quarter turn: the bass band (m = 0, the long rays) meets the top centre
-        // and the treble (m = 1) the bottom centre, so the envelope mirrors across the cover's vertical axis and
-        // the left and right sides read as mirror images instead of a loud top-left / quiet bottom-right diagonal
-        const m = Math.abs((((i / n - 0.125) * 2 + 1) % 2) - 1);
-        const v = lv[Math.min(BANDS - 1, Math.floor(m * BANDS * 0.85))]!;
-        const [px, py, nx, ny] = outlinePoint(i / n, (pad - gap) * s, (pad - gap) * s, (size + gap * 2) * s, (size + gap * 2) * s, corner);
-        // below the cover the rays ease in to `bottomReach` (the title buffer minus the air kept for peak bass):
-        // the limit interpolates with the normal's downward part, so there is no step between side and bottom rays
-        const down = Math.max(0, ny);
-        const cap = bottomReach == null ? reach : reach + (bottomReach - reach) * down;
-        const len = Math.min(cap, 3 + v * v * cap * 0.9) * s;
-        const rgb = look.color === "white" || v <= 0.55 ? "255,255,255" : accent;
-        const alpha = look.color === "white" ? 0.2 + v * 0.7 : v > 0.55 ? 0.55 + v * 0.35 : 0.14 + v * 0.4;
-        if (look.style === "dots") {
-          g.fillStyle = `rgba(${rgb},${alpha})`;
-          const d = 2.6 * s;
-          for (let k = 0; k * d * 1.7 <= len; k++) {
-            g.beginPath();
-            g.arc(px + nx * (k * d * 1.7 + d / 2), py + ny * (k * d * 1.7 + d / 2), d / 2, 0, Math.PI * 2);
-            g.fill();
-          }
+        const v = lv[bandIdx[i]!]!;
+        const cp = cap[i]!;
+        const l = Math.min(cp, 3 * s + v * v * cp * 0.9);
+        len[i] = l;
+        if (!dots && l > 4 * s) {
+          bucket[i] = -1;
           continue;
         }
-        const fade = g.createLinearGradient(px, py, px + nx * len, py + ny * len);
-        fade.addColorStop(0, `rgba(${rgb},${alpha})`);
-        fade.addColorStop(0.6, `rgba(${rgb},${alpha * 0.8})`);
-        fade.addColorStop(1, `rgba(${rgb},0)`);
+        const alpha = look.color === "white" ? 0.2 + v * 0.7 : v > 0.55 ? 0.55 + v * 0.35 : 0.14 + v * 0.4;
+        const bId = (look.color !== "white" && v > 0.55 ? 32 : 0) + Math.min(31, Math.round(alpha * 31));
+        bucket[i] = bId;
+        if (!active[bId]) {
+          active[bId] = 1;
+          activeList[activeCount++] = bId;
+        }
+      }
+      const bucketColor = (bId: number) => (bId >= 32 ? tab.accentCols[bId - 32]! : tab.white[bId]!);
+      if (dots) {
+        // one path + one fill per active colour bucket, instead of a beginPath/fill per dot
+        const d = 2.6 * s;
+        for (let a = 0; a < activeCount; a++) {
+          const bId = activeList[a]!;
+          g.fillStyle = bucketColor(bId);
+          g.beginPath();
+          for (let i = 0; i < n; i++) {
+            if (bucket[i] !== bId) continue;
+            const l = len[i]!;
+            for (let k = 0; k * d * 1.7 <= l; k++) {
+              const cx = px[i]! + nx[i]! * (k * d * 1.7 + d / 2);
+              const cy = py[i]! + ny[i]! * (k * d * 1.7 + d / 2);
+              g.moveTo(cx + d / 2, cy);
+              g.arc(cx, cy, d / 2, 0, Math.PI * 2);
+            }
+          }
+          g.fill();
+        }
+        return;
+      }
+      // short rays: one batched stroke per colour bucket
+      for (let a = 0; a < activeCount; a++) {
+        const bId = activeList[a]!;
+        g.strokeStyle = bucketColor(bId);
+        g.beginPath();
+        for (let i = 0; i < n; i++) {
+          if (bucket[i] !== bId) continue;
+          g.moveTo(px[i]!, py[i]!);
+          g.lineTo(px[i]! + nx[i]! * len[i]!, py[i]! + ny[i]! * len[i]!);
+        }
+        g.stroke();
+      }
+      // long rays: the exact per-ray tip fade, with its colour stops taken from the prebuilt tables
+      for (let i = 0; i < n; i++) {
+        if (bucket[i] !== -1) continue;
+        const v = lv[bandIdx[i]!]!;
+        const isAccent = look.color !== "white" && v > 0.55;
+        const alpha = look.color === "white" ? 0.2 + v * 0.7 : v > 0.55 ? 0.55 + v * 0.35 : 0.14 + v * 0.4;
+        const cols = isAccent ? tab.accentCols : tab.white;
+        const fade = g.createLinearGradient(px[i]!, py[i]!, px[i]! + nx[i]! * len[i]!, py[i]! + ny[i]! * len[i]!);
+        fade.addColorStop(0, cols[Math.min(31, Math.round(alpha * 31))]!);
+        fade.addColorStop(0.6, cols[Math.min(31, Math.round(alpha * 0.8 * 31))]!);
+        fade.addColorStop(1, isAccent ? tab.clearAccent : tab.clearWhite);
         g.strokeStyle = fade;
         g.beginPath();
-        g.moveTo(px, py);
-        g.lineTo(px + nx * len, py + ny * len);
+        g.moveTo(px[i]!, py[i]!);
+        g.lineTo(px[i]! + nx[i]! * len[i]!, py[i]! + ny[i]! * len[i]!);
         g.stroke();
       }
     },
     () => {
-      levels.current.fill(0);
+      releaseAudio.current?.();
+      releaseAudio.current = null;
       const cv = canvas.current;
       cv?.getContext("2d")!.clearRect(0, 0, cv.width, cv.height);
     },
     [size, rays, look.style, look.color, bottomReach],
   );
+  // unmounting mid-play must hand the audio slot back too (usePlayingLoop's cleanup does not call its idle)
+  useEffect(() => () => {
+    releaseAudio.current?.();
+    releaseAudio.current = null;
+  }, []);
 
   return (
     <div className="relative shrink-0" style={{ width: size, height: size }}>
@@ -569,6 +672,12 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     el.scrollTo({ top, behavior: fast || still ? "instant" : "smooth" });
   }, [at, fast, still, lines]);
 
+  // paint the newly mounted active line's word spans right after `at` commits, so `--k` is never 0% for one frame
+  useLayoutEffect(() => {
+    paint();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, lines, still]);
+
   return (
     <div className="relative h-full min-h-0 w-full">
       <div
@@ -592,32 +701,51 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
         <div className="h-[32%]" />
         {lines.map((l, i) => {
           const d = Math.abs(i - at);
+          const active = i === at;
           return (
             <button
               key={`${l.t}-${i}`}
               type="button"
               data-line={i}
-              aria-current={i === at ? "true" : undefined}
+              aria-current={active ? "true" : undefined}
               onClick={() => {
                 userScroll.current = 0;
                 markAway(false);
                 player.seek(l.t);
               }}
-              className={`np-line ${i === at ? "on" : d === 1 ? "near" : d > 2 ? "far" : ""}`}
+              className={`np-line ${active ? "on" : d === 1 ? "near" : d > 2 ? "far" : ""}`}
             >
               {l.words?.length ? (
-                l.words.map((w, j) => (
-                  <span key={j} className={w.bg ? "w bg" : "w"}>
-                    {w.text}
-                  </span>
-                ))
+                active ? (
+                  l.words.map((w, j) => (
+                    <span key={j} className={w.bg ? "w bg" : "w"}>
+                      {w.text}
+                    </span>
+                  ))
+                ) : l.words.some((w) => w.bg) ? (
+                  l.words.map((w, j) =>
+                    w.bg ? (
+                      <span key={j} className="w bg">
+                        {w.text}
+                      </span>
+                    ) : (
+                      w.text
+                    ),
+                  )
+                ) : (
+                  l.text
+                )
               ) : words[i]!.length ? (
-                words[i]!.map((w, j) => (
-                  <span key={j}>
-                    {j > 0 && " "}
-                    <span className="w">{w}</span>
-                  </span>
-                ))
+                active ? (
+                  words[i]!.map((w, j) => (
+                    <span key={j}>
+                      {j > 0 && " "}
+                      <span className="w">{w}</span>
+                    </span>
+                  ))
+                ) : (
+                  words[i]!.join(" ")
+                )
               ) : (
                 <span className="np-gap">{studioWords ? t.instrumentalShort : "♪"}</span>
               )}

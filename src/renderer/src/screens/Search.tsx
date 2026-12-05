@@ -474,14 +474,15 @@ export default function Search() {
             <>
               <div className="grid grid-cols-[repeat(auto-fill,minmax(148px,1fr))] gap-x-4 gap-y-6">
                 {playlists.map((p) => (
-                  <PlaylistTile
-                    key={p.id}
-                    playlist={p}
-                    onOpen={() => {
-                      recordSearch(activeQuery);
-                      go({ name: "playlist", id: p.id });
-                    }}
-                  />
+                  <div key={p.id} className="cv-card min-w-0">
+                    <PlaylistTile
+                      playlist={p}
+                      onOpen={() => {
+                        recordSearch(activeQuery);
+                        go({ name: "playlist", id: p.id });
+                      }}
+                    />
+                  </div>
                 ))}
               </div>
               <Sentinel count={playlists.length} hasMore={!!playlistsQ.hasNextPage} loading={playlistsQ.isFetchingNextPage} onMore={() => void playlistsQ.fetchNextPage()} />
@@ -497,14 +498,15 @@ export default function Search() {
           <>
             <div className="grid grid-cols-[repeat(auto-fill,minmax(132px,1fr))] gap-x-4 gap-y-6">
               {users.map((u) => (
-                <ArtistCard
-                  key={u.id}
-                  user={u}
-                  onOpen={() => {
-                    recordSearch(activeQuery);
-                    go({ name: "profile", userId: u.id });
-                  }}
-                />
+                <div key={u.id} className="cv-card min-w-0">
+                  <ArtistCard
+                    user={u}
+                    onOpen={() => {
+                      recordSearch(activeQuery);
+                      go({ name: "profile", userId: u.id });
+                    }}
+                  />
+                </div>
               ))}
             </div>
             <Sentinel count={users.length} hasMore={!!usersQ.hasNextPage} loading={usersQ.isFetchingNextPage} onMore={() => void usersQ.fetchNextPage()} />

@@ -20,6 +20,21 @@ export function watchLyricsSync() {
 
 const SAMPLE_RATE = 16000;
 
+/** mono samples of a track: its channels mixed down — plain numbers, no second audio graph */
+function mono(decoded: AudioBuffer): Float32Array {
+  const channels = decoded.numberOfChannels;
+  const first = decoded.getChannelData(0);
+  if (channels === 1) return first;
+  const out = new Float32Array(decoded.length);
+  for (let c = 1; c < channels; c++) {
+    const data = decoded.getChannelData(c);
+    for (let i = 0; i < out.length; i++) out[i]! += data[i]!;
+  }
+  const n = channels;
+  for (let i = 0; i < out.length; i++) out[i] = (first[i]! + out[i]!) / n;
+  return out;
+}
+
 /** The whole track as mono 16 kHz samples: an HLS stream's segments glued together (and its init part), or the file. */
 async function decode(trackId: number, signal: AbortSignal): Promise<Float32Array | null> {
   const stream = await call("data:stream", trackId);
@@ -28,11 +43,14 @@ async function decode(trackId: number, signal: AbortSignal): Promise<Float32Arra
   const get = async (url: string) => {
     const res = await fetch(url, { signal });
     if (!res.ok) throw new Error(`the stream answered ${res.status}`);
-    return res.arrayBuffer();
+    const body = await res.arrayBuffer();
+    signal.throwIfAborted();
+    return body;
   };
   let bytes: ArrayBuffer;
   if (stream.protocol === "hls") {
     const list = await (await fetch(stream.url, { signal })).text();
+    signal.throwIfAborted();
     const base = new URL(stream.url);
     const init = /#EXT-X-MAP:URI="([^"]+)"/.exec(list)?.[1];
     const segments = list
@@ -48,10 +66,19 @@ async function decode(trackId: number, signal: AbortSignal): Promise<Float32Arra
       all.set(new Uint8Array(p), at);
       at += p.byteLength;
     }
+    // the segments are in `all` now: let their own buffers be freed before decoding allocates the samples
+    parts.length = 0;
     bytes = all.buffer;
   } else bytes = await get(stream.url);
-  const decoded = await new OfflineAudioContext(1, 1, 44100).decodeAudioData(bytes);
-  // mono 16 kHz: an offline context of one channel mixes down and resamples
+  signal.throwIfAborted();
+  // The context's own rate is the rate decodeAudioData resamples to, in native code: decoding at 16 kHz already
+  // gives the mono 16 kHz samples the worker needs, without holding a full stereo 44.1/48 kHz buffer (200 MB for
+  // ten minutes) beside it and rendering a second graph over it.
+  const decoded = await new OfflineAudioContext(1, 1, SAMPLE_RATE).decodeAudioData(bytes);
+  signal.throwIfAborted();
+  // a browser that resamples (Chromium does): mix down here, a plain loop over 16 kHz samples
+  if (decoded.sampleRate === SAMPLE_RATE) return mono(decoded);
+  // otherwise (nothing known does): an offline context of one channel mixes down and resamples
   const out = new OfflineAudioContext(1, Math.ceil(decoded.duration * SAMPLE_RATE), SAMPLE_RATE);
   const src = out.createBufferSource();
   src.buffer = decoded;

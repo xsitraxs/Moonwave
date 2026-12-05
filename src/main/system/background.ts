@@ -1,5 +1,6 @@
 import { randomBytes } from "node:crypto";
-import { copyFileSync, createReadStream, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
+import { copyFile, mkdir, readdir, readFile, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { Readable } from "node:stream";
 import { app, dialog, protocol, type BrowserWindow } from "electron";
@@ -61,10 +62,10 @@ const TYPES: Record<string, string> = { ".mp3": "audio/mpeg", ".m4a": "audio/mp4
  * read big files piece by piece — a file:// fetch answered every range with the whole file, and the converter ran
  * out of its cache on long videos.
  */
-export function serveFile(path: string, range: string | null): Response {
+export async function serveFile(path: string, range: string | null): Promise<Response> {
   let size: number;
   try {
-    size = statSync(path).size;
+    size = (await stat(path)).size;
   } catch {
     return new Response("not found", { status: 404 });
   }
@@ -91,17 +92,17 @@ export function serveFile(path: string, range: string | null): Response {
  * The earlier backgrounds go (one at a time is kept). A video still playing can't be removed on Windows — it stays
  * "pending delete" and a second try fails with EPERM — so whatever can't go now goes next time, or at the next start.
  */
-export function dropBackgrounds(keep = "") {
+export async function dropBackgrounds(keep = ""): Promise<void> {
   let names: string[];
   try {
-    names = readdirSync(folder());
+    names = await readdir(folder());
   } catch {
     return;
   }
   for (const old of names)
     if (NAME.test(old) && old !== keep)
       try {
-        rmSync(join(folder(), old), { force: true });
+        await rm(join(folder(), old), { force: true });
       } catch {
         /* still open: next time */
       }
@@ -115,12 +116,12 @@ export async function pickBackground(win: BrowserWindow | null): Promise<{ file:
   const ext = extname(src).toLowerCase();
   const type = VIDEO.includes(ext) ? "video" : IMAGE.includes(ext) ? "image" : null;
   if (!type) throw new Error("This file type can't be a background");
-  if (statSync(src).size > MAX_BYTES) throw new Error("The file is too big for a background (300 MB at most)");
-  mkdirSync(folder(), { recursive: true });
+  if ((await stat(src)).size > MAX_BYTES) throw new Error("The file is too big for a background (300 MB at most)");
+  await mkdir(folder(), { recursive: true });
   // one background at a time: the previous copy goes
-  dropBackgrounds();
+  await dropBackgrounds();
   const file = `bg-${Date.now()}${ext}`;
-  copyFileSync(src, join(folder(), file));
+  await copyFile(src, join(folder(), file));
   return { file, type };
 }
 
@@ -128,46 +129,46 @@ export async function pickBackground(win: BrowserWindow | null): Promise<{ file:
  * An imported wallpaper kept as it is (no 2K copy for a video, the picture for a scene / web wallpaper): copied like a
  * picked file. The type is read off the extension — a scene preview arrives here as an image, an .mp4 as a video.
  */
-export function keepImport(url: string): { file: string; type: "image" | "video" } {
+export async function keepImport(url: string): Promise<{ file: string; type: "image" | "video" }> {
   const src = importPath(url);
   if (!src) throw new Error("This wallpaper isn't there any more");
   const ext = extname(src).toLowerCase();
   const type = VIDEO.includes(ext) ? "video" : IMAGE.includes(ext) ? "image" : null;
   if (!type) throw new Error("This file type can't be a background");
-  if (statSync(src).size > MAX_BYTES) throw new Error("The file is too big for a background (300 MB at most)");
-  mkdirSync(folder(), { recursive: true });
-  dropBackgrounds();
+  if ((await stat(src)).size > MAX_BYTES) throw new Error("The file is too big for a background (300 MB at most)");
+  await mkdir(folder(), { recursive: true });
+  await dropBackgrounds();
   const file = `bg-${Date.now()}${ext}`;
-  copyFileSync(src, join(folder(), file));
+  await copyFile(src, join(folder(), file));
   return { file, type };
 }
 
 /** The size of the current own background (to know whether it fits the workshop); 0 when there is none. */
-export function backgroundSize(file: string): number {
+export async function backgroundSize(file: string): Promise<number> {
   try {
-    return NAME.test(file) ? statSync(join(folder(), file)).size : 0;
+    return NAME.test(file) ? (await stat(join(folder(), file))).size : 0;
   } catch {
     return 0;
   }
 }
 
 /** A background that came from elsewhere (a workshop theme): replaces the current one, like a picked file. */
-export function saveBackground(data: Buffer, ext: string): { file: string; type: "image" | "video" } {
+export async function saveBackground(data: Buffer, ext: string): Promise<{ file: string; type: "image" | "video" }> {
   const e = `.${ext.toLowerCase().replace(/^\./, "")}`;
   const type = VIDEO.includes(e) ? "video" : IMAGE.includes(e) ? "image" : null;
   if (!type) throw new Error("This file type can't be a background");
-  mkdirSync(folder(), { recursive: true });
-  dropBackgrounds();
+  await mkdir(folder(), { recursive: true });
+  await dropBackgrounds();
   const file = `bg-${Date.now()}${e}`;
-  writeFileSync(join(folder(), file), data);
+  await writeFile(join(folder(), file), data);
   return { file, type };
 }
 
 /** The current own background's bytes (to publish it with a theme); null when there is none. */
-export function readBackground(file: string): { data: Buffer; ext: string } | null {
+export async function readBackground(file: string): Promise<{ data: Buffer; ext: string } | null> {
   if (!NAME.test(file)) return null;
   try {
-    return { data: readFileSync(join(folder(), file)), ext: extname(file).slice(1).toLowerCase() };
+    return { data: await readFile(join(folder(), file)), ext: extname(file).slice(1).toLowerCase() };
   } catch {
     return null;
   }

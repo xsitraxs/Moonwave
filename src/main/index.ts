@@ -28,7 +28,7 @@ import { openVkBookmark, readVk } from "./import/vk";
 import * as rooms from "./rooms";
 import * as followsWatch from "./soundcloud/follows-watch";
 import * as social from "./social";
-import { patchRenderer, prefs, store } from "./store";
+import { flushStore, patchRenderer, prefs, rendererState, store } from "./store";
 import { getSecret, secretsEphemeral, setSecret, unopenedSecrets } from "./store/secrets";
 import { applyAutostart, startedHidden } from "./system/autostart";
 import { integrateLinux } from "./system/linux";
@@ -79,8 +79,15 @@ const data: MusicProvider = withLocalLikes(withLocalTracks(DEMO ? new DemoProvid
 const signedIn = () => DEMO || !!auth.token();
 /** full tracks for any number of ids, in their order (the provider takes 200 at a time) */
 async function tracksOf(ids: number[]): Promise<Track[]> {
+  const chunks: number[][] = [];
+  for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
+  // four batches in flight (the provider's tracksById asks for 50 ids per request and ScHttp keeps 4 requests going),
+  // instead of a round trip for each batch; the chunks come back in the given order
   const out: Track[] = [];
-  for (let i = 0; i < ids.length; i += 200) out.push(...(await data.getTracks(ids.slice(i, i + 200))));
+  for (let i = 0; i < chunks.length; i += 4) {
+    const part = await Promise.all(chunks.slice(i, i + 4).map((chunk) => data.getTracks(chunk)));
+    for (const tracks of part) out.push(...tracks);
+  }
   return out;
 }
 const status = async (): Promise<AuthStatus> => (DEMO ? { mode: "session", user: await data.getMe() } : authStatus());
@@ -395,20 +402,30 @@ function registerIpc() {
   });
   // a playlist without a cover of its own shows its first track's, as on SoundCloud; lists leave the tracks out and
   // even the playlist itself sends them as bare ids, so the first few are read. Once per playlist while the app runs
-  // (a failed read is asked again next time).
+  // (a failed read is asked again next time); the cache keeps only the 200 most recently asked playlists.
   const covers = new Map<string, string | null>();
   handle("data:playlistCover", async (_e, p) => {
     const pid = str(p, "playlist id");
     if (isLocal(pid)) return localPlaylist(pid).artworkUrl;
-    if (!covers.has(pid)) {
-      let url = (await data.getPlaylist(pid)).artworkUrl;
-      if (!url) {
-        const ids = (await data.getSourceIds({ kind: "playlist", playlistId: pid, cursor: null })).slice(0, 5);
-        url = (await data.getTracks(ids)).find((t) => t.artworkUrl)?.artworkUrl ?? null;
-      }
+    if (covers.has(pid)) {
+      // a hit becomes the newest entry (Map order is the recency order for the cap below)
+      const url = covers.get(pid) ?? null;
+      covers.delete(pid);
       covers.set(pid, url);
+      return url;
     }
-    return covers.get(pid) ?? null;
+    let url = (await data.getPlaylist(pid)).artworkUrl;
+    if (!url) {
+      const ids = (await data.getSourceIds({ kind: "playlist", playlistId: pid, cursor: null })).slice(0, 5);
+      url = (await data.getTracks(ids)).find((t) => t.artworkUrl)?.artworkUrl ?? null;
+    }
+    covers.set(pid, url);
+    while (covers.size > 200) {
+      const oldest = covers.keys().next().value;
+      if (oldest === undefined) break;
+      covers.delete(oldest);
+    }
+    return url;
   });
   handle("data:playlistTracks", (_e, p, c) => {
     const pid = str(p, "playlist id");
@@ -563,9 +580,9 @@ function registerIpc() {
     // Steam opens the page itself (subscribing there downloads it); without Steam, the page on the web
     void shell.openExternal(`steam://url/CommunityFilePage/${item}`).catch(() => shell.openExternal(`https://steamcommunity.com/sharedfiles/filedetails/?id=${item}`));
   });
-  handle("bg:keepImport", (_e, url) => keepImport(str(url, "url")));
-  handle("bg:saveVideo", (_e, data) => (data instanceof Uint8Array && data.length > 0 && data.length <= 300 * 1024 * 1024 ? saveBackground(Buffer.from(data), "mp4") : bad("video")) as { file: string; type: "video" });
-  handle("bg:size", (_e, file) => backgroundSize(str(file, "file")));
+  handle("bg:keepImport", async (_e, url) => keepImport(str(url, "url")));
+  handle("bg:saveVideo", async (_e, data) => (data instanceof Uint8Array && data.length > 0 && data.length <= 300 * 1024 * 1024 ? await saveBackground(Buffer.from(data), "mp4") : bad("video")) as { file: string; type: "video" });
+  handle("bg:size", async (_e, file) => backgroundSize(str(file, "file")));
 
   handle("social:status", () => social.status());
   handle("social:join", (_e, name) => social.join(str(name, "name").slice(0, 32)));
@@ -655,7 +672,7 @@ function registerIpc() {
   });
   handle("win:close", () => main?.close());
 
-  handle("store:get", () => store().get().renderer);
+  handle("store:get", () => rendererState());
   handle("store:set", (_e, patch) => {
     if (typeof patch !== "object" || patch === null) bad("patch");
     const known = Object.keys(RENDERER_DEFAULTS);
@@ -739,6 +756,7 @@ function registerIpc() {
   handle("proxy:hasPassword", () => getSecret("proxyPassword") !== null);
   handle("diag:clearCache", async () => {
     provider.reset();
+    covers.clear();
     await Promise.all([session.defaultSession.clearCache(), scSession().clearCache()]);
   });
   handle("update:check", () => updater.check());
@@ -859,7 +877,8 @@ app.on("activate", () => {
 });
 app.on("before-quit", () => {
   quitting = true;
-  store().flush();
+  flushStore();
+  social.flushSocial();
   flushAlternatives();
   flushLyrics();
   flushLyricsSync();
@@ -935,7 +954,7 @@ void app.whenReady().then(async () => {
   serveBackgrounds();
   serveLocalTracks();
   // backgrounds left over from a change while the old one was still playing
-  dropBackgrounds(prefs().look.bgFile);
+  await dropBackgrounds(prefs().look.bgFile);
   registerIpc();
   await timedAsync("sign-in", () => auth.restore());
   if (process.platform === "darwin") {

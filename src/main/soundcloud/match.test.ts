@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { consensusMatches, normalize, primaryArtist, rankCandidates, repairMojibake, searchQueries, soundScore, strictTextScore, versionMarks, waveSimilarity, type Candidate, type MatchInput } from "./match.ts";
+import { consensusMatches, normalize, onGrid, primaryArtist, rankCandidates, repairMojibake, searchQueries, soundScore, strictTextScore, versionMarks, waveSimilarity, type Candidate, type MatchInput } from "./match.ts";
 
 const original: MatchInput = { title: "Midnight (Official Audio) [feat. Someone]", artist: "Paper Moon", uploader: "Paper Moon Official", durationMs: 187_000 };
 const cand = (over: Partial<Candidate>): Candidate => ({ id: 1, title: "Paper Moon - Midnight", artist: "", uploader: "random fan", durationMs: 187_500, plays: 1000, ...over });
@@ -153,4 +153,50 @@ test("the same file uploaded by two people counts, a lone or a different-length 
   assert.equal(consensusMatches(o, heard.slice(0, 1), 3).length, 0);
   // two seconds longer: another version
   assert.equal(consensusMatches(o, heard.map((h) => ({ ...h, c: { ...h.c, durationMs: 290_000 } })), 3).length, 0);
+});
+
+test("a curve already on its grid gives the same answer as the raw samples", () => {
+  const a = sine(1800, 40);
+  const b = [...Array(7).fill(0), ...sine(1800, 40, 12)];
+  const raw = waveSimilarity(a, 180_000, b, 181_000);
+  const gridded = waveSimilarity(onGrid(a, 180_000), 180_000, onGrid(b, 181_000), 181_000);
+  assert.deepEqual(gridded, raw, "bit for bit, so a search can keep the original's grid");
+  // …and both ends may be a grid, or just one
+  assert.deepEqual(waveSimilarity(onGrid(a, 180_000), 180_000, b, 181_000), raw);
+});
+
+test("the clamped shift loop matches the plain one on odd lengths", () => {
+  // one curve much shorter than the other: every shift overlaps less, and the best one still wins
+  const short = sine(900, 17);
+  const long = sine(3200, 53, 300);
+  const fit = waveSimilarity(short, 90_000, long, 320_000);
+  assert.ok(fit.corr > -1 && Math.abs(fit.shiftMs) <= 2500);
+  // silence has no shape: no offset reaches a correlation (both curves flat, so 0 and not a fit)
+  assert.equal(waveSimilarity(Array(1800).fill(0), 180_000, Array(1800).fill(0), 180_000).corr, 0);
+  // too short to compare at all (fewer than 50 steps at every shift)
+  assert.deepEqual(waveSimilarity([1, 2, 3], 300, [1, 2, 3], 300), { corr: -1, mad: 1, shiftMs: 0 });
+});
+
+test("onGrid: a 100 ms grid, scaled by its own loudest point", () => {
+  const grid = onGrid([100, 100, 50, 0], 400);
+  assert.equal(grid.length, 4, "400 ms in 100 ms steps");
+  assert.deepEqual([...grid], [1, 1, 0.5, 0]);
+  // a peak from the file outranks the samples' own (the JSON's height is the scale)
+  assert.equal(onGrid([10, 20], 200).length, 2);
+  assert.equal(onGrid([], 1000).length, 10, "an empty curve is silence, not a crash");
+});
+
+test("consensus: the strict words run once per upload, not once per pair", () => {
+  const o: MatchInput = { title: "Runaway", artist: "DJ Babyboi", uploader: "DJ Babyboi", durationMs: 288_000 };
+  const wave = sine(1800, 40);
+  const fit = { corr: 0.64, mad: 0.05, shiftMs: 0 };
+  const heard = ["micheal2106", "Buklon", "third"].map((uploader, i) => ({
+    c: { id: i + 1, title: "DJ Babyboi - Runaway", artist: "", uploader, durationMs: 288_000, plays: 1 },
+    wave,
+    fit,
+  }));
+  assert.deepEqual(consensusMatches(o, heard, 3).map((c) => c.id).sort(), [1, 2, 3]);
+  // the same uploader twice is one upload: it never confirms itself
+  const same = heard.map((h) => ({ ...h, c: { ...h.c, uploader: "one person" } }));
+  assert.deepEqual(consensusMatches(o, same, 3), []);
 });

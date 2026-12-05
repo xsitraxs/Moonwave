@@ -534,7 +534,7 @@ test("the backdrop returns to rest when capture loses its audio track mid-playba
   const { useSettings } = await import("./stubs/settings.mjs");
   const { setActivity } = await import("./stubs/activity.mjs");
   const originalContext = globalThis.AudioContext;
-  const originalInterval = globalThis.setInterval;
+  const originalRaf = globalThis.requestAnimationFrame;
   const originalPrefs = useSettings.getState().prefs;
   const track = { readyState: "live", stop: () => { track.readyState = "ended"; } };
   const copy = { getAudioTracks: () => [track], getTracks: () => [track] };
@@ -548,11 +548,11 @@ test("the backdrop returns to rest when capture loses its audio track mid-playba
     async close() { this.state = "closed"; }
   };
   let tick;
-  globalThis.setInterval = (fn, ms, ...args) => {
-    if (ms !== 50) return originalInterval(fn, ms, ...args);
-    tick = fn;
-    // Drive this interval manually to test the exact tick when signal disappears.
-    return originalInterval(() => {}, 60_000);
+  globalThis.requestAnimationFrame = (fn) => {
+    // Drive the shared 30-fps frame (lib/playingLoop) manually to test the exact tick when signal disappears:
+    // the scheduler waits out its budget on a timeout, then asks for one rAF — capture that callback, don't run it.
+    tick = () => fn(performance.now());
+    return 1;
   };
   const levels = [];
   const off = onLevels((l) => levels.push(l));
@@ -562,7 +562,9 @@ test("the backdrop returns to rest when capture loses its audio track mid-playba
     useSettings.setState({ prefs: { ...originalPrefs, look: { design: "studio", bgReact: 40, bg: "liquid" } } });
     initReactive();
     player.playFrom([T(83)], 0, { kind: "static" });
-    await flush();
+    // a few ms, not flush(): the shared 30-fps scheduler spends its first budget on a timeout before it asks
+    // for the rAF this stub captures, and that timeout has to land before tick() below is called
+    await flush(10);
     el = playing();
     el.readyState = 4;
     el.captureStream = () => copy;
@@ -583,7 +585,8 @@ test("the backdrop returns to rest when capture loses its audio track mid-playba
     useSettings.setState({ prefs: { ...originalPrefs, look: { design: "studio", bgReact: 0, bg: "none" } } });
     setActivity("visible");
     if (el) delete el.captureStream;
-    globalThis.setInterval = originalInterval;
+    if (originalRaf) globalThis.requestAnimationFrame = originalRaf;
+    else delete globalThis.requestAnimationFrame;
     if (originalContext) globalThis.AudioContext = originalContext;
     else delete globalThis.AudioContext;
   }

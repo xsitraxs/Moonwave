@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { createWriteStream, existsSync, statSync } from "node:fs";
+import { mkdir, rename, rm } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { app, net, utilityProcess, type UtilityProcess } from "electron";
 import { fitTiming } from "@shared/fitTiming";
@@ -21,11 +22,12 @@ import type { Job, Reply } from "./worker";
 /** bumped when the alignment changes: older answers are worked out again */
 const ALIGN_VERSION = 7;
 /**
- * The worker holds 300–500 MB (Whisper and onnxruntime) while it lives, so it goes soon after its last job: a track's
- * words and the next one's are worked out back to back, then nothing until the next track starts. Starting it again
- * costs under a second.
+ * The worker holds 300–500 MB (Whisper and onnxruntime) while it lives, so it goes a minute after its last job: a
+ * track's words and the next one's are worked out back to back, and a skip to the next track finds it still warm
+ * (starting it again means reloading and re-quantizing the 80–250 MB model from disk). Once playback settles, the
+ * minute passes and the memory goes back.
  */
-const IDLE_MS = 10_000;
+const IDLE_MS = 60_000;
 const JOB_TIMEOUT_MS = 5 * 60_000;
 
 const root = () => join(app.getPath("userData"), "models");
@@ -42,8 +44,29 @@ export function onSyncStatus(fn: (s: LyricsSyncStatus) => void) {
   onStatus = fn;
 }
 
-const present = (m: ModelName, f: { path: string; size: number }) => existsSync(fileOf(m, f.path)) && statSync(fileOf(m, f.path)).size === f.size;
-const haveModel = (m: ModelName) => MODELS[m].files.every((f) => present(m, f));
+const present = (m: ModelName, f: { path: string; size: number }) => {
+  try {
+    return existsSync(fileOf(m, f.path)) && statSync(fileOf(m, f.path)).size === f.size;
+  } catch {
+    return false;
+  }
+};
+
+/**
+ * Files on disk are checked once and remembered: syncStatus is asked often (download progress, every page), and the
+ * check is a synchronous existsSync + statSync for each of the seven files. In memory only, dropped when this module
+ * downloads or deletes a model, and re-checked before a job starts.
+ */
+const complete = new Map<ModelName, boolean>();
+const forgetModels = () => complete.clear();
+function haveModel(m: ModelName, recheck = false): boolean {
+  if (recheck) complete.delete(m);
+  const known = complete.get(m);
+  if (known !== undefined) return known;
+  const ok = MODELS[m].files.every((f) => present(m, f));
+  complete.set(m, ok);
+  return ok;
+}
 
 /** onnxruntime (what runs Whisper) ships no build for Intel Macs */
 const SUPPORTED = !(process.platform === "darwin" && process.arch === "x64");
@@ -59,6 +82,7 @@ const changed = () => onStatus(syncStatus());
 /** Downloads what is missing of the model the settings ask for, file by file, each checked against its SHA-256. */
 export function downloadModel(): LyricsSyncStatus {
   const m = current();
+  forgetModels();
   if (!SUPPORTED || downloading || haveModel(m)) return syncStatus();
   const total = modelBytes(m);
   downloading = { model: m, progress: 0 };
@@ -70,7 +94,7 @@ export function downloadModel(): LyricsSyncStatus {
     for (const f of MODELS[m].files) {
       const target = fileOf(m, f.path);
       if (present(m, f)) continue;
-      mkdirSync(dirname(target), { recursive: true });
+      await mkdir(dirname(target), { recursive: true });
       const tmp = `${target}.part`;
       const res = await net.fetch(modelUrl(m, f.path), { signal: AbortSignal.timeout(10 * 60_000) });
       if (!res.ok || !res.body) throw new Error(`${f.path}: the server answered ${res.status}`);
@@ -91,10 +115,10 @@ export function downloadModel(): LyricsSyncStatus {
       }
       await new Promise<void>((resolve, reject) => out.end((err?: Error | null) => (err ? reject(err) : resolve())));
       if (hash.digest("hex") !== f.sha256) {
-        rmSync(tmp, { force: true });
+        await rm(tmp, { force: true });
         throw new Error(`${f.path}: the file is damaged (checksum)`);
       }
-      renameSync(tmp, target);
+      await rename(tmp, target);
     }
   })()
     .catch((err: unknown) => {
@@ -103,6 +127,8 @@ export function downloadModel(): LyricsSyncStatus {
     })
     .finally(() => {
       downloading = null;
+      // what is on disk now is what counts: check it again on the next question
+      forgetModels();
       changed();
     });
   return syncStatus();
@@ -112,7 +138,11 @@ export function downloadModel(): LyricsSyncStatus {
 export function deleteModel(): LyricsSyncStatus {
   if (!downloading) {
     stopWorker();
-    for (const m of Object.values(MODELS)) rmSync(join(root(), m.id), { recursive: true, force: true });
+    for (const m of Object.keys(MODELS) as ModelName[]) {
+      // it is on its way out: no need to look at the disk to say so
+      complete.set(m, false);
+      void rm(join(root(), MODELS[m].id), { recursive: true, force: true }).finally(forgetModels);
+    }
   }
   return syncStatus();
 }
@@ -143,7 +173,16 @@ function startWorker() {
 
 let workerModel: ModelName | null = null;
 
-function runJob(pcm: Float32Array, lines: string[], times?: number[]): Promise<Reply> {
+/**
+ * A job for the worker: `pcm` is sent once per track (`audioKey` tells the worker which sound that is), and a second
+ * job for the same track leaves it out — the worker still holds those samples, so 20–76 MB are not structured-cloned
+ * across IPC again. `keepAudio` asks the worker to hold on to them for that fallback.
+ */
+function runJob(
+  job: { pcm?: Float32Array; audioKey: string; keepAudio?: boolean },
+  lines: string[],
+  times?: number[],
+): Promise<Reply> {
   if (idle) clearTimeout(idle);
   const id = nextId++;
   const m = current();
@@ -162,7 +201,16 @@ function runJob(pcm: Float32Array, lines: string[], times?: number[]): Promise<R
       waiting.delete(id);
       resolve(r);
     });
-    w.postMessage({ id, root: root(), model: MODELS[m].id, pcm, lines, ...(times ? { times } : {}) } satisfies Job);
+    w.postMessage({
+      id,
+      root: root(),
+      model: MODELS[m].id,
+      audioKey: job.audioKey,
+      lines,
+      ...(job.pcm ? { pcm: job.pcm } : {}),
+      ...(job.keepAudio ? { keepAudio: true } : {}),
+      ...(times ? { times } : {}),
+    } satisfies Job);
   }).finally(() => {
     if (idle) clearTimeout(idle);
     idle = setTimeout(stopWorker, IDLE_MS);
@@ -201,13 +249,15 @@ export function syncWords(q: SyncRequest, pcm: Float32Array): Promise<SyncResult
   const job = queue.then(async () => {
     const before = savedFile().get().byKey[key];
     if (before) return before.result;
-    if (!haveModel(current())) throw new Error("the model isn't downloaded");
+    // checked here rather than trusted from an earlier status: a file can go between the two
+    if (!haveModel(current(), true)) throw new Error("the model isn't downloaded");
     busy = true;
     changed();
     try {
       const lines = plainLines(q.plain);
       const times = q.times?.length === lines.length ? q.times : undefined;
-      const r = await runJob(pcm, lines, times);
+      const audio = { pcm, audioKey: key, keepAudio: !!times };
+      const r = await runJob(audio, lines, times);
       if (!r.ok) throw new Error(r.error);
       let result: SyncResult | null;
       if (times) {
@@ -219,8 +269,11 @@ export function syncWords(q: SyncRequest, pcm: Float32Array): Promise<SyncResult
         log("main", `lyrics sync: track ${q.trackId}, ${r.language}, ${(r.ms / 1000).toFixed(1)} s, checked the source's timing: ${heard.length} lines heard, ${fit ? `× ${fit.scale.toFixed(3)} + ${fit.shift.toFixed(1)} s` : "no common timing"}`);
         // too few lines heard to be sure (fast, dense rap): the whole words placed in the song, and the timing that
         // most of the source's lines agree with
+        // (the worker still holds this track's sound: only the words go over IPC again)
         if (!fit || heard.length < 5) {
-          const all = await runJob(pcm, lines);
+          let all = await runJob({ audioKey: key }, lines);
+          // the worker was replaced in between (a timeout, a crash): it has no sound to work on, so send it again
+          if (!all.ok && all.error === "the sound is no longer in memory") all = await runJob({ pcm, audioKey: key }, lines);
           if (!all.ok) throw new Error(all.error);
           const placed = all.alignment!.lines;
           fit = placed.length === times.length ? fitTiming(times, placed.map((l) => l.t)) : null;

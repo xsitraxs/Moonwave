@@ -1,10 +1,11 @@
-import { analyser, setReactive } from "@/audio/engine";
+import { acquireAudioConsumer, getAudioFrame } from "./audioFrame";
+import { subscribeFrame30 } from "./playingLoop";
 import { useSettings } from "@/state/settings";
 import { usePlayer } from "@/state/player";
 import { getActivity, subscribeActivity } from "./activity";
 
 /**
- * Sound → sky. While music plays and the window is in front, the output is measured 25 times a second: the bass,
+ * Sound → sky. While music plays and the window is in front, the output is measured 30 times a second: the bass,
  * the top end, the energy of the middle (voice, guitars, synths — slow to swell and slower to fade), and the kick
  * drum's hits (a jump in the bass over its recent average). The numbers go to the few
  * decorative elements that listen (stars, the edge glow) as CSS variables on those elements only — never on the
@@ -62,8 +63,8 @@ function publish(l: Levels) {
   for (const fn of subscribers) fn(l);
 }
 
-let frame = 0;
-let data: Uint8Array<ArrayBuffer> | null = null;
+let frameOff: (() => void) | null = null;
+let releaseAudio: (() => void) | null = null;
 let bass = 0;
 let treble = 0;
 let beat = 0;
@@ -98,18 +99,20 @@ function resetLevels() {
   publish(REST);
 }
 
-/** 20 times a second on a timer: a requestAnimationFrame loop woke the page on every screen frame */
-function tick() {
-  const now = performance.now();
+/**
+ * On the shared 30-fps VSync ticker, reading this frame's single shared FFT (lib/audioFrame) instead of copying
+ * the bins again. Every smoothing/decay below is already scaled by `dt`, so the step from the old 20-fps timer to
+ * 30 fps changes nothing but the smoothness — and `--rx-bass` now lands in the same frame as the canvas draws.
+ */
+function tick(now: number) {
   const dt = Math.min(0.1, (now - lastTick) / 1000);
   lastTick = now;
-  const node = analyser();
-  if (!node) {
+  const frame = getAudioFrame(now);
+  if (!frame) {
     resetLevels();
     return;
   }
-  data ??= new Uint8Array(node.frequencyBinCount);
-  node.getByteFrequencyData(data);
+  const { node, bins: data } = frame;
   const low = bins(node, 35, 130);
   const b = level(data, low);
   const t = level(data, bins(node, 6000, 14000));
@@ -155,14 +158,18 @@ function update() {
   const on = look.design === "studio" ? look.bgReact > 0 && look.bg !== "none" : reactiveSky;
   const s = usePlayer.getState().status;
   const run = on && s === "playing" && getActivity() === "active";
-  // Only observe the audio while the background is visible and playback is active.
-  setReactive(run);
-  if (run && !frame) {
+  // Only observe the audio while the background is visible and playback is active. Holding an audio-frame slot is
+  // what turns the engine's reactive tap on (lib/audioFrame counts the slots of every visualizer, so the tap runs
+  // while any of them is drawing, and only then).
+  if (run && !frameOff) {
+    releaseAudio = acquireAudioConsumer();
     lastTick = performance.now();
-    frame = window.setInterval(tick, 50);
-  } else if (!run && frame) {
-    window.clearInterval(frame);
-    frame = 0;
+    frameOff = subscribeFrame30(tick);
+  } else if (!run && frameOff) {
+    frameOff();
+    frameOff = null;
+    releaseAudio?.();
+    releaseAudio = null;
     resetLevels();
   }
 }

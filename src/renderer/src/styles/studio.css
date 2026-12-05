@@ -89,18 +89,24 @@ html[data-design="studio"] :focus-visible {
   inset: -40px;
   width: calc(100% + 80px);
   height: calc(100% + 80px);
-  filter: blur(var(--bg-blur)) saturate(1.1);
-}
-html.lite .studio-media {
-  filter: none;
+  /* breathes a little with the bass (lib/reactive.ts writes --rx-bass here) — the transform lives on this outer
+     box, NOT on the filtered picture inside it: a changing transform inside a filtered parent made Chromium
+     re-rasterize the full-screen blur on every --rx-bass update (~30×/s), while here the blurred texture is
+     cached once and the compositor just scales it. The blur itself stays live (the --bg-blur knob, animated
+     GIFs) because it is on the child, which has no changing transform. */
+  transform: scale(calc(1.03 + var(--rx-bass, 0) * 0.012 * var(--react-k, 1)));
+  will-change: transform;
 }
 .studio-media img,
 .studio-media video {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  /* breathes a little with the bass (lib/reactive.ts writes --rx-bass here) */
-  transform: scale(calc(1.03 + var(--rx-bass, 0) * 0.012 * var(--react-k, 1)));
+  filter: blur(var(--bg-blur)) saturate(1.1);
+}
+html.lite .studio-media img,
+html.lite .studio-media video {
+  filter: none;
 }
 .studio-veil {
   position: absolute;

@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { access, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { app, dialog, protocol, shell, type BrowserWindow } from "electron";
 import type { MusicProvider } from "@shared/provider";
@@ -20,6 +20,8 @@ export { isLocalTrack };
 
 const AUDIO: Record<string, string> = { ".mp3": "audio/mpeg", ".m4a": "audio/mp4", ".aac": "audio/aac", ".flac": "audio/flac", ".ogg": "audio/ogg", ".opus": "audio/ogg", ".wav": "audio/wav" };
 const MAX_FILES = 5000;
+const VERIFY_CONCURRENCY = 32;
+const VERIFY_THROTTLE_MS = 30_000;
 
 interface LocalFile {
   id: number;
@@ -33,9 +35,72 @@ interface LocalFile {
 }
 
 let file: JsonFile<{ next: number; files: LocalFile[] }> | null = null;
-const store = () => (file ??= new JsonFile<{ next: number; files: LocalFile[] }>(join(app.getPath("userData"), "local-tracks.json"), { next: 1, files: [] }, 500));
+const store = () => {
+  if (!file) {
+    file = new JsonFile<{ next: number; files: LocalFile[] }>(join(app.getPath("userData"), "local-tracks.json"), { next: 1, files: [] }, 500);
+    // the files may have moved since they were added: check in the background, never on the caller's time
+    verifyLocalFiles();
+  }
+  return file;
+};
 const covers = () => join(app.getPath("userData"), "local-covers");
-const byId = (id: number) => store().get().files.find((f) => f.id === id) ?? null;
+
+/**
+ * id -> file, kept in step with the store (rebuilt only when the store's files array is replaced, i.e. on a patch),
+ * so byId stays O(1) however many files there are.
+ */
+const index = new Map<number, LocalFile>();
+let indexedFiles: LocalFile[] | null = null;
+function syncIndex(): Map<number, LocalFile> {
+  const files = store().get().files;
+  if (indexedFiles !== files) {
+    index.clear();
+    for (const f of files) index.set(f.id, f);
+    indexedFiles = files;
+  }
+  return index;
+}
+const byId = (id: number) => syncIndex().get(id) ?? null;
+
+/**
+ * Paths a background check found missing. A file is assumed "ok" unless it is in here: checking every path with a
+ * synchronous existsSync on each library read (up to 5,000 syscalls) blocked the main process, so existence is now
+ * verified off the synchronous path (see verifyLocalFiles) and learned from failed serves/plays instead.
+ */
+const missingPaths = new Set<string>();
+let verifying: Promise<void> | null = null;
+let lastVerifyAt = 0;
+
+/**
+ * Checks every local file still exists, 32 at a time, without blocking anyone: throttled, and only one pass runs at
+ * a time. Called when the store loads and when the library is asked for; the results land in missingPaths for the
+ * next read (a file that vanished shows as blocked from then on, and one that came back clears).
+ */
+function verifyLocalFiles(): void {
+  if (verifying) return;
+  const now = Date.now();
+  if (now - lastVerifyAt < VERIFY_THROTTLE_MS) return;
+  lastVerifyAt = now;
+  verifying = (async () => {
+    const files = [...store().get().files];
+    let next = 0;
+    const workers = Array.from({ length: Math.min(VERIFY_CONCURRENCY, files.length) }, async () => {
+      while (next < files.length) {
+        const f = files[next++]!;
+        try {
+          await access(f.path);
+          missingPaths.delete(f.path);
+        } catch {
+          missingPaths.add(f.path);
+        }
+      }
+    });
+    await Promise.all(workers);
+  })().finally(() => {
+    verifying = null;
+  });
+  void verifying.catch(() => undefined);
+}
 
 function toTrack(f: LocalFile): Track {
   return {
@@ -47,13 +112,16 @@ function toTrack(f: LocalFile): Track {
     artworkUrl: f.cover ? `${LOCAL_SCHEME}://cover/${f.id}` : null,
     waveformUrl: null,
     permalinkUrl: "",
-    // a file moved or deleted since: shown, but it can't play
-    playability: existsSync(f.path) ? "ok" : "blocked",
+    // a file moved or deleted since: shown, but it can't play (learned in the background, see missingPaths)
+    playability: missingPaths.has(f.path) ? "blocked" : "ok",
   };
 }
 
 /** Every file added, newest first. */
-export const localLibrary = (): Track[] => [...store().get().files].sort((a, b) => b.added - a.added).map(toTrack);
+export const localLibrary = (): Track[] => {
+  verifyLocalFiles();
+  return [...store().get().files].sort((a, b) => b.added - a.added).map(toTrack);
+};
 
 /** The files' tags read and kept; ones added before are skipped. How many were added. */
 // Windows and macOS are case-insensitive; a case-sensitive file system treats /Music/A.mp3 and /music/a.mp3
@@ -67,6 +135,7 @@ async function addPaths(paths: string[]): Promise<number> {
   const have = new Set(s.files.map((f) => pathKey(f.path)));
   const added: LocalFile[] = [];
   let next = s.next;
+  let coversReady = false;
   for (const path of paths) {
     if (!AUDIO[extname(path).toLowerCase()] || have.has(pathKey(path))) continue;
     if (s.files.length + added.length >= MAX_FILES) break;
@@ -83,8 +152,11 @@ async function addPaths(paths: string[]): Promise<number> {
       durationMs = Math.round((meta.format.duration ?? 0) * 1000);
       const pic = meta.common.picture?.[0];
       if (pic && pic.data.length < 8 * 1024 * 1024) {
-        mkdirSync(covers(), { recursive: true });
-        writeFileSync(join(covers(), `${id}.jpg`), pic.data);
+        if (!coversReady) {
+          await mkdir(covers(), { recursive: true });
+          coversReady = true;
+        }
+        await writeFile(join(covers(), `${id}.jpg`), pic.data);
         cover = true;
       }
     } catch (e) {
@@ -93,6 +165,7 @@ async function addPaths(paths: string[]): Promise<number> {
     // "Artist - Title" file names, when the tags say nothing
     if (!artist && / - /.test(title)) [artist, title] = [title.slice(0, title.indexOf(" - ")).trim(), title.slice(title.indexOf(" - ") + 3).trim()];
     added.push({ id, path, title: title.slice(0, 300), artist: (artist || "Unknown artist").slice(0, 200), durationMs, cover, added: Date.now() });
+    missingPaths.delete(path);
     have.add(pathKey(path));
   }
   if (added.length) store().patch({ next, files: [...s.files, ...added] });
@@ -100,19 +173,27 @@ async function addPaths(paths: string[]): Promise<number> {
 }
 
 /** Audio files under a folder (and its folders), up to the limit. */
-function walk(dir: string, out: string[] = [], depth = 0): string[] {
+async function walk(dir: string, out: string[] = [], depth = 0): Promise<string[]> {
   if (depth > 8 || out.length >= MAX_FILES) return out;
-  let names: string[];
+  let entries: import("node:fs").Dirent[];
   try {
-    names = readdirSync(dir);
+    entries = await readdir(dir, { withFileTypes: true });
   } catch {
     return out;
   }
-  for (const n of names) {
-    const p = join(dir, n);
+  for (const e of entries) {
+    if (out.length >= MAX_FILES) break;
+    const p = join(dir, e.name);
     try {
-      if (statSync(p).isDirectory()) walk(p, out, depth + 1);
-      else if (AUDIO[extname(n).toLowerCase()]) out.push(p);
+      // a Dirent already says what a plain file or folder is; only a link needs its target looked at
+      if (e.isDirectory()) await walk(p, out, depth + 1);
+      else if (e.isFile()) {
+        if (AUDIO[extname(e.name).toLowerCase()]) out.push(p);
+      } else if (e.isSymbolicLink()) {
+        const target = await stat(p);
+        if (target.isDirectory()) await walk(p, out, depth + 1);
+        else if (AUDIO[extname(e.name).toLowerCase()]) out.push(p);
+      }
     } catch {
       /* unreadable: skipped */
     }
@@ -127,35 +208,56 @@ export async function addLocalFiles(win: BrowserWindow | null, folder: boolean):
     : { title: "Add music", properties: ["openFile", "multiSelections"], filters: [{ name: "Music", extensions: Object.keys(AUDIO).map((e) => e.slice(1)) }] };
   const res = win ? await dialog.showOpenDialog(win, options) : await dialog.showOpenDialog(options);
   if (res.canceled || !res.filePaths.length) return 0;
-  return addPaths(folder ? walk(res.filePaths[0]!) : res.filePaths);
+  return addPaths(folder ? await walk(res.filePaths[0]!) : res.filePaths);
 }
 
 /** Files dropped onto the window (paths from the page, checked here: audio files and folders only). */
-export const addDroppedFiles = (paths: string[]) => addPaths(paths.flatMap((p) => (existsSync(p) && statSync(p).isDirectory() ? walk(p) : [p])));
+export async function addDroppedFiles(paths: string[]): Promise<number> {
+  const expanded: string[] = [];
+  for (const p of paths) {
+    try {
+      expanded.push(...((await stat(p)).isDirectory() ? await walk(p) : [p]));
+    } catch {
+      expanded.push(p);
+    }
+  }
+  return addPaths(expanded);
+}
 
 export function removeLocalTrack(id: number) {
   const f = byId(id);
   if (!f) return;
-  rmSync(join(covers(), `${id}.jpg`), { force: true });
+  missingPaths.delete(f.path);
+  void rm(join(covers(), `${id}.jpg`), { force: true });
   store().patch({ files: store().get().files.filter((x) => x.id !== id) });
 }
 
-export function showLocalTrack(id: number) {
+export async function showLocalTrack(id: number) {
   const f = byId(id);
-  if (f && existsSync(f.path)) shell.showItemInFolder(f.path);
+  if (!f) return;
+  try {
+    await access(f.path);
+    missingPaths.delete(f.path);
+    shell.showItemInFolder(f.path);
+  } catch {
+    missingPaths.add(f.path);
+  }
 }
 
 export const flushLocalTracks = () => file?.flush();
 
 /** sclocal://file/<id> (the music, in pieces as asked) and sclocal://cover/<id>; only files added here. */
 export function serveLocalTracks() {
-  protocol.handle(LOCAL_SCHEME, (req) => {
+  protocol.handle(LOCAL_SCHEME, async (req) => {
     const u = new URL(req.url);
     const id = Number(basename(u.pathname));
     const f = Number.isSafeInteger(id) ? byId(id) : null;
     if (!f) return new Response("not found", { status: 404 });
     if (u.host === "cover") return f.cover ? serveFile(join(covers(), `${id}.jpg`), null) : new Response("not found", { status: 404 });
-    return serveFile(f.path, req.headers.get("range"));
+    const res = await serveFile(f.path, req.headers.get("range"));
+    // the file isn't where it was: remember, so the library shows it as blocked without re-checking everything
+    if (res.status === 404) missingPaths.add(f.path);
+    return res;
   });
 }
 
@@ -182,7 +284,13 @@ export function withLocalTracks(p: MusicProvider): MusicProvider {
     async getStreamUrl(id: number): Promise<StreamInfo> {
       if (!isLocalTrack(id)) return p.getStreamUrl(id);
       const f = local(id);
-      if (!existsSync(f.path)) throw new ScError("not_found", "The file isn't where it was — moved or deleted");
+      try {
+        await access(f.path);
+        missingPaths.delete(f.path);
+      } catch {
+        missingPaths.add(f.path);
+        throw new ScError("not_found", "The file isn't where it was — moved or deleted");
+      }
       return { url: `${LOCAL_SCHEME}://file/${id}`, protocol: "progressive", mime: AUDIO[extname(f.path).toLowerCase()] ?? "audio/mpeg", snipped: false };
     },
     async getTrackDetails(id: number): Promise<TrackDetails> {
@@ -213,4 +321,3 @@ export function withLocalTracks(p: MusicProvider): MusicProvider {
     },
   });
 }
-

@@ -1,5 +1,6 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
-import { createReadStream, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { createReadStream } from "node:fs";
+import { rm, stat, writeFile } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { all, DATA, one, run, tx, type Row } from "./db.ts";
@@ -127,11 +128,13 @@ async function putNow(c: Ctx) {
 }
 
 /** Forget this device and everything it sent or shared. */
-function deleteMe(c: Ctx) {
+async function deleteMe(c: Ctx) {
   const d = me(c);
   const room = rooms.roomOf(Number(d.id));
   if (room) rooms.leave(room.id, Number(d.id));
-  for (const t of all("SELECT id FROM themes WHERE author = ?", d.id)) removeThemeFiles(String(t.id));
+  // the workshop's files go out together, and the device row only after: a half-deleted account is worse than one
+  // that is still there
+  await Promise.all(all("SELECT id FROM themes WHERE author = ?", d.id).map((t) => removeThemeFiles(String(t.id))));
   const friends = all("SELECT a, b FROM friends WHERE a = ? OR b = ?", d.id, d.id).map((f) => (f.a === d.id ? Number(f.b) : Number(f.a)));
   run("DELETE FROM devices WHERE id = ?", d.id);
   bump(...friends);
@@ -604,10 +607,13 @@ async function putBackground(c: Ctx) {
   const t = ownTheme(c);
   const body = await readBody(c.req, 25 * 1024 * 1024);
   const type = sniff(body) ?? fail(415, "png, jpeg, gif, webp, mp4 or webm only");
-  if (t.bg) safeUnlink(String(t.bg));
+  const old = t.bg ? String(t.bg) : "";
   const name = `${t.id}-bg-${Date.now().toString(36)}.${EXT[type]}`;
-  writeFileSync(join(DATA, "themes", name), body);
+  // the new file is on disk before the row points at it, and the old one goes only after: a write that fails leaves
+  // the theme as it was instead of without a background
+  await writeFile(join(DATA, "themes", name), body);
   run("UPDATE themes SET bg = ?, bg_type = ? WHERE id = ?", name, type, t.id);
+  if (old && old !== name) await safeUnlink(old);
   send(c.res, 204, null);
 }
 
@@ -617,14 +623,16 @@ async function putPreview(c: Ctx) {
   const body = await readBody(c.req, 1.5 * 1024 * 1024);
   const type = sniff(body);
   if (!type?.startsWith("image/") || type === "image/gif") fail(415, "png, jpeg or webp only");
-  if (t.preview) safeUnlink(String(t.preview));
+  const old = t.preview ? String(t.preview) : "";
   const name = `${t.id}-pv-${Date.now().toString(36)}.${EXT[type!]}`;
-  writeFileSync(join(DATA, "themes", name), body);
+  // as with the background: published only once the file it shows is there
+  await writeFile(join(DATA, "themes", name), body);
   run("UPDATE themes SET preview = ?, published = 1 WHERE id = ?", name, t.id);
+  if (old && old !== name) await safeUnlink(old);
   send(c.res, 204, null);
 }
 
-function themeFile(c: Ctx, which: "bg" | "preview") {
+async function themeFile(c: Ctx, which: "bg" | "preview") {
   const t = themeRow(c.params[0]!);
   if ((!t.published || t.hidden) && !isAdmin(c)) fail(404, "no such theme");
   const name = String(t[which] ?? "");
@@ -632,7 +640,7 @@ function themeFile(c: Ctx, which: "bg" | "preview") {
   const path = join(DATA, "themes", name);
   let size = 0;
   try {
-    size = statSync(path).size;
+    size = (await stat(path)).size;
   } catch {
     fail(404, "none");
   }
@@ -645,7 +653,9 @@ function themeFile(c: Ctx, which: "bg" | "preview") {
     "x-content-type-options": "nosniff",
     "content-security-policy": "default-src 'none'",
   });
-  createReadStream(path).pipe(c.res);
+  // a read that fails halfway (the file removed under it, the disk busy) drops this connection instead of the server:
+  // the headers are out, so there is no answer left to give
+  createReadStream(path).on("error", () => c.res.destroy()).pipe(c.res);
 }
 
 async function vote(c: Ctx, kind: "like" | "install" | "report") {
@@ -673,24 +683,29 @@ async function vote(c: Ctx, kind: "like" | "install" | "report") {
   send(c.res, 200, { likes: now.likes, installs: now.installs, liked: kind === "like" ? !had : undefined });
 }
 
-function safeUnlink(name: string) {
+/**
+ * Everything the workshop writes to disk goes through the promises API: a background may be 25 MB, and a synchronous
+ * write or stat would keep the one thread that answers every request busy for as long as the disk takes.
+ */
+async function safeUnlink(name: string): Promise<void> {
   try {
-    unlinkSync(join(DATA, "themes", name));
+    // force: a file that is already gone is what this wanted anyway
+    await rm(join(DATA, "themes", name), { force: true });
   } catch {
-    /* already gone */
+    /* not ours to remove, or the disk said no: the row is gone either way, and nobody may be kept waiting for it */
   }
 }
 
-function removeThemeFiles(id: string) {
+async function removeThemeFiles(id: string): Promise<void> {
   const t = one("SELECT bg, preview FROM themes WHERE id = ?", id);
-  if (t?.bg) safeUnlink(String(t.bg));
-  if (t?.preview) safeUnlink(String(t.preview));
+  const files = [t?.bg ? String(t.bg) : "", t?.preview ? String(t.preview) : ""].filter(Boolean);
+  await Promise.all(files.map((f) => safeUnlink(f)));
 }
 
-function deleteTheme(c: Ctx) {
+async function deleteTheme(c: Ctx) {
   const t = themeRow(c.params[0]!);
   if (!isAdmin(c) && t.author !== me(c).id) fail(403, "not your theme");
-  removeThemeFiles(String(t.id));
+  await removeThemeFiles(String(t.id));
   run("DELETE FROM themes WHERE id = ?", t.id);
   send(c.res, 204, null);
 }
