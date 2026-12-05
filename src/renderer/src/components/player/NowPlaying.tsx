@@ -30,7 +30,7 @@ import { WindowButtons } from "../chrome/TitleBar";
 import { QueuePanel, useSourceLabel } from "../studio/Queue";
 import PlaylistCover from "../playlists/PlaylistCover";
 import { outlinePoint, spectrum } from "./CoverRing";
-import { LyricsEmptyState, LyricsSource, ManualSearch, useShownLyrics } from "./LyricsPanel";
+import { LyricsEmptyState, LyricsSource, LyricsSyncHint, ManualSearch, useShownLyrics } from "./LyricsPanel";
 import { BottomSpectrum, SpectrumPopover } from "./Spectrum";
 import { AddToPlaylistButton, AlternateUploadPill, LikeButton, PlayButton } from "./PlayerBar";
 import TrackTitle from "./TrackTitle";
@@ -210,6 +210,7 @@ const FullVolume = memo(function FullVolume({ width }: { width: number }) {
 function StageButton({
   icon,
   label,
+  tip,
   on = false,
   pressed,
   onClick,
@@ -219,6 +220,7 @@ function StageButton({
 }: {
   icon: IconName;
   label: string;
+  tip?: string;
   on?: boolean;
   pressed?: boolean;
   onClick: () => void;
@@ -230,11 +232,13 @@ function StageButton({
     <button
       type="button"
       aria-label={label}
-      data-tip={label}
+      data-tip={tip ?? label}
       aria-pressed={pressed}
-      disabled={disabled}
-      onClick={onClick}
-      className={`s-tip relative grid shrink-0 place-items-center rounded-full transition-colors motion-color disabled:opacity-35 ${on ? "text-[var(--accent)]" : "text-muted hover:text-text"} ${className}`}
+      aria-disabled={disabled || undefined}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
+      className={`s-tip relative grid shrink-0 place-items-center rounded-full transition-colors motion-color ${disabled ? "cursor-default text-muted [&>svg]:opacity-35" : on ? "text-[var(--accent)]" : "text-muted hover:text-text"} ${className}`}
     >
       <Icon name={icon} size={size} />
       {on && <span aria-hidden="true" className="absolute bottom-0.5 left-1/2 h-[3px] w-[3px] -translate-x-1/2 rounded-full bg-[var(--accent)]" />}
@@ -385,13 +389,14 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
         // one clean gap between the transport buttons: no negative margins, so the click areas, the hover and the
         // focus rings of Prev / Play / Next never overlap each other
         <div className="np-ui mt-3.5 flex items-center justify-center gap-3" style={{ width }}>
-          <StageButton icon="shuffle" label={t.shuffle} on={shuffle && !inRoom} pressed={shuffle && !inRoom} onClick={player.toggleShuffle} disabled={inRoom} size={18} className="h-8 w-8" />
-          <StageButton icon="prev" label={t.previous} onClick={player.prev} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
+          <StageButton icon="shuffle" label={t.shuffle} tip={inRoom ? t.tipShuffleRoom : t.tipShuffle} on={shuffle && !inRoom} pressed={shuffle && !inRoom} onClick={player.toggleShuffle} disabled={inRoom} size={18} className="h-8 w-8" />
+          <StageButton icon="prev" label={t.previous} tip={roomMember ? t.tipRoomHostOnly : t.previous} onClick={player.prev} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
           <StudioPlay />
-          <StageButton icon="next" label={t.next} onClick={player.next} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
+          <StageButton icon="next" label={t.next} tip={roomMember ? t.tipRoomHostOnly : t.next} onClick={player.next} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
           <StageButton
             icon={repeat === "one" ? "repeatOne" : "repeat"}
             label={repeatLabel}
+            tip={inRoom ? t.tipRepeatRoom : repeatLabel}
             on={repeat !== "off" && !inRoom}
             pressed={repeat !== "off" && !inRoom}
             onClick={player.cycleRepeat}
@@ -656,7 +661,10 @@ const Words = memo(function Words({
     if (l?.synced?.length) return <SweepLines key={l.aligned ? "aligned" : "source"} lines={l.synced} />;
     return (
       <div className="np-lines h-full overflow-y-auto pr-2" data-keys-own>
-        <p className="whitespace-pre-line py-[18vh] text-[1.35rem] font-medium leading-relaxed text-white/90">{l?.plain}</p>
+        <div className="pt-[10vh]">
+          <LyricsSyncHint hasPlain onTapSync={onOwn} className="mb-6" />
+          <p className="whitespace-pre-line pb-[18vh] text-[1.35rem] font-medium leading-relaxed text-white/90">{l?.plain}</p>
+        </div>
       </div>
     );
   }

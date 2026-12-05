@@ -23,7 +23,7 @@ export type Route =
   | { name: "dj" };
 
 /** A sidebar entry: Home, Likes, Playlists, History, Search, or a saved profile ("profile:<id>"). */
-export type Section = "home" | "likes" | "feed" | "playlists" | "history" | "local" | "search" | "albums" | "stations" | "following" | "inbox" | "workshop" | "settings" | "signin" | "dj" | `profile:${number}`;
+export type Section = "home" | "likes" | "feed" | "playlists" | "import" | "history" | "local" | "search" | "albums" | "stations" | "following" | "inbox" | "workshop" | "settings" | "signin" | "dj" | `profile:${number}`;
 
 interface Entry {
   route: Route;

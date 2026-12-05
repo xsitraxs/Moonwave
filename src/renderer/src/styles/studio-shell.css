@@ -128,6 +128,16 @@ html.thin-glass .s-glass {
 .s-ib:disabled {
   opacity: 0.4;
 }
+.s-ib[aria-disabled="true"] {
+  cursor: default;
+}
+.s-ib[aria-disabled="true"] > svg {
+  opacity: 0.4;
+}
+.s-ib[aria-disabled="true"]:hover {
+  color: var(--muted);
+  background: transparent;
+}
 .s-ib.on,
 .s-ib.on:hover:not(:disabled) {
   color: var(--accent);
@@ -849,11 +859,19 @@ html[data-activity="blurred"] .s-eq i {
     filter var(--motion-color),
     opacity var(--motion-color);
 }
-.s-pp:hover:not(:disabled) {
+.s-pp:hover:not(:disabled):not([aria-disabled="true"]) {
   filter: brightness(1.08);
 }
 .s-pp:disabled {
   opacity: 0.4;
+}
+.s-pp[aria-disabled="true"] {
+  cursor: default;
+  background: rgba(255, 255, 255, 0.14);
+  color: var(--muted);
+}
+.s-pp[aria-disabled="true"] > svg {
+  opacity: 0.45;
 }
 .now-playing .s-pp {
   box-shadow: 0 6px 24px rgba(var(--accent-rgb), 0.26);
@@ -877,27 +895,32 @@ html[data-activity="blurred"] .s-eq i {
   transform: translateX(-50%);
   z-index: 80;
   pointer-events: none;
-  white-space: nowrap;
-  padding: 4px 8px;
+  width: max-content;
+  max-width: min(290px, 80vw);
+  white-space: normal;
+  text-align: center;
+  padding: 5px 9px;
   border-radius: 6px;
   border: 1px solid var(--s-line2);
   background: rgba(16, 16, 20, 0.96);
   color: var(--text);
   font-size: 12px;
   font-weight: 500;
-  line-height: 1.25;
+  line-height: 1.3;
   box-shadow: 0 8px 20px rgba(0, 0, 0, 0.45);
 }
 .s-tip-start[data-tip]:hover::after,
 .s-tip-start[data-tip]:focus-visible::after {
   left: 0;
   transform: none;
+  text-align: left;
 }
 .s-tip-end[data-tip]:hover::after,
 .s-tip-end[data-tip]:focus-visible::after {
   left: auto;
   right: 0;
   transform: none;
+  text-align: right;
 }
 /* A track row's actions: the label sits to the left of the button, level with it and inside the row, so the
    list's scroller (which clips whatever leaves it) can never cut the label off at the top or the bottom. */
@@ -908,6 +931,8 @@ html[data-activity="blurred"] .s-eq i {
   right: calc(100% + 8px);
   left: auto;
   transform: translateY(-50%);
+  max-width: none;
+  white-space: nowrap;
 }
 .s-vol {
   -webkit-appearance: none;

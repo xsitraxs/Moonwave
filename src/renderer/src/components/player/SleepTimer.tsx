@@ -44,7 +44,7 @@ export default function SleepTimer() {
     };
   }, [open]);
 
-  const label = endOfTrack ? t.sleepEndOfTrackOn : left ? t.sleepIn(left) : t.sleepTimer;
+  const label = endOfTrack ? t.tipSleepEndOfTrack : left ? t.tipSleepIn(left) : t.tipSleepTimer;
   const pick = (run: () => void) => {
     run();
     setOpen(false);

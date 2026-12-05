@@ -1,13 +1,16 @@
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { PREFS_DEFAULTS, type BackgroundKind, type Look } from "@shared/ipc";
 import { PaperButton } from "@/components/ui/Buttons";
 import { useT } from "@/i18n";
 import { call } from "@/lib/sky";
 import { useSettings } from "@/state/settings";
 import { useUi } from "@/state/ui";
+import { getViewValue, setViewValue, subscribeView } from "@/state/viewState";
 import { ColorPicker, Unfold } from "./ColorPicker";
 import { Choice, Row, Section, Slider, Toggle } from "./Controls";
 import SteamImport from "./SteamImport";
+
+const SETTINGS_ROUTE = JSON.stringify({ name: "settings" });
 
 /** dark ones for the interface, bright ones for the accent */
 const SURFACES = ["#0e0e11", "#1c1730", "#14213d", "#0f2a24", "#2a1220", "#2b1d0e", "#1b1b1b", "#0b1a2e"];
@@ -27,6 +30,17 @@ export default function Appearance() {
   const set = (patch: Partial<Look>) => setPref("look", { ...useSettings.getState().prefs.look, ...patch });
   const colorLabels = { hue: t.colorHue, saturation: t.colorSaturation, lightness: t.colorLightness, code: t.colorCode };
   const [steam, setSteam] = useState(false);
+
+  useEffect(() => {
+    const consumeSteamRequest = () => {
+      if (getViewValue(SETTINGS_ROUTE, "settings:steam")) {
+        setViewValue(SETTINGS_ROUTE, "settings:steam", false);
+        setSteam(true);
+      }
+    };
+    consumeSteamRequest();
+    return subscribeView(consumeSteamRequest);
+  }, []);
 
   const pick = async () => {
     try {

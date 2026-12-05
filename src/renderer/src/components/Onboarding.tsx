@@ -2,17 +2,27 @@ import { useEffect, useRef, useState } from "react";
 import { useT } from "@/i18n";
 import { useNav } from "@/state/nav";
 import { useSettings } from "@/state/settings";
+import { setViewValue } from "@/state/viewState";
 
-/** A skippable first-run introduction; existing installations are migrated as completed. */
+/** A skippable first-run introduction; existing installations are migrated as completed. Can be relaunched from Help (?). */
 export default function Onboarding() {
   const t = useT();
   const done = useSettings((s) => s.prefs.onboardingDone);
   const look = useSettings((s) => s.prefs.look);
   const setPref = useSettings((s) => s.setPref);
-  const go = useNav((s) => s.go);
+  const openNav = useNav((s) => s.open);
   const [step, setStep] = useState(0);
   const [suspended, setSuspended] = useState(false);
+  const [wasDone, setWasDone] = useState(done);
   const dialog = useRef<HTMLDivElement>(null);
+
+  if (done !== wasDone) {
+    setWasDone(done);
+    if (!done) {
+      setStep(0);
+      setSuspended(false);
+    }
+  }
 
   useEffect(() => {
     if (done || suspended) return;
@@ -34,17 +44,35 @@ export default function Onboarding() {
       }
     };
     window.addEventListener("keydown", handle, true);
-    return () => { window.removeEventListener("keydown", handle, true); previous?.focus(); };
+    return () => {
+      window.removeEventListener("keydown", handle, true);
+      previous?.focus();
+    };
   }, [done, suspended]);
 
   if (done) return null;
-  if (suspended) return <button type="button" onClick={() => setSuspended(false)} className="fixed bottom-28 right-6 z-[80] rounded-md border border-[var(--s-line2)] bg-[var(--bg-2)] px-4 py-3 text-sm font-semibold text-text shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]">{t.onboardResume}</button>;
+  if (suspended) {
+    return (
+      <button
+        type="button"
+        onClick={() => setSuspended(false)}
+        className="fixed bottom-28 right-6 z-[80] rounded-md border border-[var(--s-line2)] bg-[var(--bg-2)] px-4 py-3 text-sm font-semibold text-text shadow-lg focus-visible:outline focus-visible:outline-2 focus-visible:outline-[var(--accent)]"
+      >
+        {t.onboardResume}
+      </button>
+    );
+  }
   const titles = [t.onboardStep1Title, t.onboardStep2Title, t.onboardStep3Title];
   const descriptions = [t.onboardStep1Text, t.onboardStep2Text, t.onboardStep3Text];
   const finish = () => setPref("onboardingDone", true);
-  const open = () => {
+  const openStepAction = () => {
     setSuspended(true);
-    go(step === 0 ? { name: "signin" } : { name: "import" });
+    if (step === 0) openNav("signin", { name: "signin" });
+    else if (step === 1) openNav("import", { name: "import" });
+    else {
+      setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "look");
+      openNav("settings", { name: "settings" });
+    }
   };
   return (
     <div className="fixed inset-0 z-[90] grid place-items-center bg-black/60 p-6">
@@ -54,11 +82,39 @@ export default function Onboarding() {
         <h2 className="mt-2 text-base font-semibold text-text">{titles[step]}</h2>
         <p className="mt-2 text-sm leading-relaxed text-muted">{descriptions[step]}</p>
         {step < 2 ? (
-          <button type="button" onClick={open} className="mt-4 rounded-md border border-[var(--s-line2)] px-4 py-2 text-sm text-text hover:bg-white/10">{t.onboardGo}</button>
+          <div className="mt-4 flex flex-wrap gap-2">
+            <button type="button" onClick={openStepAction} className="rounded-md border border-[var(--s-line2)] px-4 py-2 text-sm text-text hover:bg-white/10">
+              {t.onboardGo}
+            </button>
+            {step === 1 && (
+              <button
+                type="button"
+                onClick={() => {
+                  setSuspended(true);
+                  openNav("dj", { name: "dj" });
+                }}
+                className="rounded-md border border-[var(--s-line2)] px-4 py-2 text-sm text-text hover:bg-white/10"
+              >
+                {t.dj}
+              </button>
+            )}
+          </div>
         ) : (
-          <button type="button" role="switch" aria-checked={look.neutralBg} onClick={() => setPref("look", { ...useSettings.getState().prefs.look, neutralBg: !look.neutralBg })} className="mt-4 flex w-full items-center justify-between gap-3 rounded-md border border-[var(--s-line2)] p-3 text-left text-sm text-text hover:bg-white/10">
-            <span>{t.neutralBg}</span><span className={`s-sw ${look.neutralBg ? "on" : ""}`} aria-hidden="true" />
-          </button>
+          <div className="mt-4 space-y-2.5">
+            <button
+              type="button"
+              role="switch"
+              aria-checked={look.neutralBg}
+              onClick={() => setPref("look", { ...useSettings.getState().prefs.look, neutralBg: !look.neutralBg })}
+              className="flex w-full items-center justify-between gap-3 rounded-md border border-[var(--s-line2)] p-3 text-left text-sm text-text hover:bg-white/10"
+            >
+              <span>{t.neutralBg}</span>
+              <span className={`s-sw ${look.neutralBg ? "on" : ""}`} aria-hidden="true" />
+            </button>
+            <button type="button" onClick={openStepAction} className="rounded-md border border-[var(--s-line2)] px-4 py-2 text-sm text-text hover:bg-white/10">
+              {t.secAppearance} →
+            </button>
+          </div>
         )}
         <div className="mt-6 flex flex-wrap items-center gap-2">
           <button type="button" onClick={finish} className="mr-auto rounded-md px-3 py-2 text-sm text-muted hover:text-text">{t.onboardSkip}</button>

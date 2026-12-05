@@ -77,18 +77,38 @@ export default function RoomSheet() {
             <div className="px-4 pb-1 pt-1 font-type text-xs uppercase tracking-wider text-muted">{current ? t.roomInviteMore : t.listenTogether}</div>
             {!current && <p className="px-4 pb-2 text-[12.5px] leading-snug text-muted">{t.listenTogetherHint}</p>}
             {!profile ? (
-              <div className="px-4 py-3 text-sm text-muted">
-                {t.roomNeedsCode}{" "}
-                <button
-                  type="button"
-                  className="text-text underline underline-offset-2"
-                  onClick={() => {
-                    shut();
-                    go("inbox", { name: "inbox" });
-                  }}
-                >
-                  {t.inbox}
-                </button>
+              <div className="px-4 py-3 text-sm">
+                <div className="mb-2 font-medium text-text">{t.roomIntroTitle}</div>
+                <ol className="space-y-2 text-[12.5px] leading-snug text-muted">
+                  <li className="flex gap-2">
+                    <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[11px] font-semibold text-text">1</span>
+                    <span>{t.roomStep1}</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[11px] font-semibold text-text">2</span>
+                    <span>{t.roomStep2}</span>
+                  </li>
+                  <li className="flex gap-2">
+                    <span className="grid h-5 w-5 shrink-0 place-items-center rounded-full bg-white/[0.08] text-[11px] font-semibold text-text">3</span>
+                    <span>{t.roomStep3}</span>
+                  </li>
+                </ol>
+                <div className="mt-4 flex items-center justify-end gap-2">
+                  <button type="button" onClick={shut} className="rounded-md px-3 py-1.5 text-sm text-muted hover:text-text">
+                    {t.cancel}
+                  </button>
+                  <button
+                    type="button"
+                    className="marker-fill sketch sketch-thin rounded-md px-4 py-1.5 text-sm font-semibold"
+                    onClick={() => {
+                      shut();
+                      if (useUi.getState().fullOpen) useUi.getState().closeFull();
+                      go("inbox", { name: "inbox" });
+                    }}
+                  >
+                    {t.roomSetupButton} →
+                  </button>
+                </div>
               </div>
             ) : (
               <div className="max-h-[44vh] overflow-y-auto px-1.5">

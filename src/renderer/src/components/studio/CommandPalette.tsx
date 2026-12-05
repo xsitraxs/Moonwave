@@ -69,11 +69,11 @@ export default function CommandPalette() {
       { id: "nav-stations", label: t.stations, keywords: "stations станции радио", icon: "radio", run: go("stations", { name: "stations" }) },
       { id: "nav-following", label: t.following, keywords: "following подписки artists", icon: "user", run: go("following", { name: "following" }) },
       { id: "nav-history", label: t.history, keywords: "history история recent", icon: "history", run: go("history", { name: "history" }) },
-      { id: "nav-local", label: t.localMusic, keywords: "local локальная музыка files", icon: "list", run: go("local", { name: "local" }) },
+      { id: "nav-local", label: t.localMusic, keywords: "local локальная музыка files", icon: "device", run: go("local", { name: "local" }) },
       { id: "nav-dj", label: t.dj, keywords: "dj диджей mix", icon: "dj", run: go("dj", { name: "dj" }) },
       { id: "nav-inbox", label: t.inbox, keywords: "inbox сообщения friends друзья", icon: "inbox", run: go("inbox", { name: "inbox" }) },
       { id: "nav-workshop", label: t.workshop, keywords: "workshop мастерская themes темы", icon: "brush", run: go("workshop", { name: "workshop" }) },
-      { id: "nav-import", label: t.importTitle, keywords: "import vk spotify yandex youtube импорт", icon: "plus", run: go(null, { name: "import" }) },
+      { id: "nav-import", label: t.importTitle, keywords: "import vk spotify yandex youtube импорт", icon: "copy", run: go("import", { name: "import" }) },
       { id: "nav-settings", label: t.settings, keywords: "settings настройки preferences proxy", icon: "settings", run: go("settings", { name: "settings" }) },
       {
         id: "act-queue",
@@ -99,10 +99,10 @@ export default function CommandPalette() {
       {
         id: "act-hotkeys",
         label: t.hotkeysTitle,
-        keywords: "hotkeys shortcuts клавиши",
+        keywords: "hotkeys shortcuts клавиши help справка",
         icon: "sparkle",
         shortcut: "?",
-        run: () => useUi.getState().setHotkeysOpen(true),
+        run: () => useUi.getState().setHotkeysOpen(true, "hotkeys"),
       },
     ];
     if (hasTrack) {
@@ -240,7 +240,7 @@ export default function CommandPalette() {
           ref={dialogRef}
           role="dialog"
           aria-modal="true"
-          aria-label="Command palette"
+          aria-label={t.hkCommandPalette}
           initial={{ opacity: 0 }}
           animate={{ opacity: 1 }}
           exit={{ opacity: 0 }}

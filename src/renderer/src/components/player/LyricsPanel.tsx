@@ -17,9 +17,11 @@ import { syncLyrics, useLyricsSync } from "@/lib/lyricsSync";
 import { call } from "@/lib/sky";
 import { holdTrack, player, useCurrentTrack, usePlayer, usePosition, useStreamTrack } from "@/state/player";
 import { ask } from "@/state/dialog";
+import { useNav } from "@/state/nav";
 import { useSettings } from "@/state/settings";
 import { useSocial } from "@/state/social";
 import { useUi } from "@/state/ui";
+import { setViewValue } from "@/state/viewState";
 import { IconButton } from "../ui/Buttons";
 import MarkerEdge from "../deco/MarkerEdge";
 import Icon from "../ui/Icon";
@@ -33,6 +35,35 @@ const SOURCES = {
   own: { name: "", url: "" },
   community: { name: "", url: "" },
 } as const;
+
+/** Contextual callout when a track lacks synced timings: jump to local Auto-sync in Settings or manual TapSync. */
+export function LyricsSyncHint({ hasPlain, onTapSync, className = "" }: { hasPlain: boolean; onTapSync: () => void; className?: string }) {
+  const t = useT();
+  const open = useNav((s) => s.open);
+  const autoSyncOn = useSettings((s) => s.prefs.autoSyncLyrics);
+  const openSyncSettings = () => {
+    if (useUi.getState().fullOpen) useUi.getState().closeFull();
+    useUi.getState().closeLyrics();
+    setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "playback");
+    open("settings", { name: "settings" });
+  };
+  return (
+    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--r2)] border border-[var(--s-line)] bg-white/[0.04] px-3 py-2 text-xs text-white/80 ${className}`}>
+      <span className="min-w-0 flex-1 leading-snug">{hasPlain ? t.lyricsUnsyncedHint : t.lyricsMissingSyncHint}</span>
+      <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+        <button type="button" onClick={onTapSync} className="s-btn !h-7 !px-2.5 text-[11.5px]">
+          <Icon name="wave" size={12} />
+          {t.lyricsOpenTapSync}
+        </button>
+        {!autoSyncOn && (
+          <button type="button" onClick={openSyncSettings} className="s-btn !h-7 !px-2.5 text-[11.5px] text-[var(--accent)]">
+            {t.lyricsOpenSyncSettings} →
+          </button>
+        )}
+      </div>
+    </div>
+  );
+}
 
 /** Where the words came from, with a link to it (Better Lyrics asked for one), and how they are timed. */
 export function LyricsSource({ lyrics, syncing = false }: { lyrics: Lyrics | null | undefined; syncing?: boolean }) {
@@ -115,6 +146,7 @@ export function LyricsEmptyState({
           ),
         )}
       </div>
+      {phase === "empty" && <LyricsSyncHint hasPlain={false} onTapSync={onOwn} className="mt-5 max-w-[460px] text-left" />}
     </div>
   );
 }
@@ -442,7 +474,7 @@ function TapSync({ trackId, lines, onCancel, onDone }: { trackId: number; lines:
       </ol>
       <div className="mt-3 rounded-md border border-[var(--s-line2)] bg-white/[0.04] p-3 text-sm leading-relaxed text-text">
         <p>{t.tapKeysHint}</p>
-        <button type="button" className="mt-2 underline underline-offset-2" onClick={() => useUi.getState().setHotkeysOpen(true)}>{t.hotkeysTitle}</button>
+        <button type="button" className="mt-2 underline underline-offset-2" onClick={() => useUi.getState().setHotkeysOpen(true, "hotkeys")}>{t.hotkeysTitle}</button>
       </div>
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <span role="status" aria-live="polite" className="mr-auto font-type text-xs text-muted">{done ? t.tapDone(lines.length) : started ? t.tapProgress(times.length + 1, lines.length) : ""}</span>
@@ -528,7 +560,7 @@ function OwnWords({ track, onDone, defaultOpen = false }: { track: Track; onDone
   const current = useLyrics(track).data;
   const mine = current?.source === "own";
   const [open, setOpen] = useState(defaultOpen || mine || !!draft(track.id).text);
-  const [text, setText] = useState(() => draft(track.id).text ?? (mine && current ? asText(current) : ""));
+  const [text, setText] = useState(() => draft(track.id).text ?? ((mine || defaultOpen) && current ? asText(current) : ""));
   const [busy, setBusy] = useState(false);
   const [failed, setFailed] = useState(false);
   const [tapping, setTapping] = useState(false);
@@ -797,7 +829,10 @@ function Body({ track }: { track: Track }) {
         l!.synced?.length ? (
           <SyncedLines lines={l!.synced} />
         ) : (
-          <p className="whitespace-pre-line px-6 pb-24 text-[1.02rem] leading-relaxed text-text/90">{l!.plain}</p>
+          <div className="px-4 pb-24">
+            <LyricsSyncHint hasPlain onTapSync={() => setSearchMode("own")} className="mb-3" />
+            <p className="whitespace-pre-line px-2 text-[1.02rem] leading-relaxed text-text/90">{l!.plain}</p>
+          </div>
         )
       ) : (
         <LyricsEmptyState
