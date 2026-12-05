@@ -315,6 +315,17 @@ async function unison(v: { artist: string; title: string }, durationMs: number):
 // ---- remembered answers ------------------------------------------------------------------------------------------
 
 const found = new Map<number, Lyrics | null>();
+/** remembered answers are kept to the newest 300 tracks (Map order is the recency order: a hit re-inserts) */
+const FOUND_MAX = 300;
+function remember(trackId: number, lyrics: Lyrics | null) {
+  found.delete(trackId);
+  found.set(trackId, lyrics);
+  while (found.size > FOUND_MAX) {
+    const oldest = found.keys().next().value;
+    if (oldest === undefined) break;
+    found.delete(oldest);
+  }
+}
 let picks: JsonFile<{ byTrack: Record<string, number> }> | null = null;
 const pickFile = () => (picks ??= new JsonFile<{ byTrack: Record<string, number> }>(join(app.getPath("userData"), "lyrics-picks.json"), { byTrack: {} }, 1000));
 
@@ -374,7 +385,7 @@ export function setOwnLyrics(q: { trackId: number; artist: string; title: string
   else delete byTrack[String(q.trackId)];
   ownFile().patch({ byTrack });
   const result = text?.trim() ? ownLyrics(q, text.trim()) : null;
-  if (result) found.set(q.trackId, result);
+  if (result) remember(q.trackId, result);
   else found.delete(q.trackId);
   return result;
 }
@@ -388,10 +399,14 @@ export async function lyricsFor(q: LyricsQuery): Promise<Lyrics | null> {
   const mine = ownFile().get().byTrack[String(q.trackId)];
   if (mine) {
     const result = ownLyrics(q, mine.text);
-    found.set(q.trackId, result);
+    remember(q.trackId, result);
     return result;
   }
-  if (found.has(q.trackId)) return found.get(q.trackId)!;
+  if (found.has(q.trackId)) {
+    const hit = found.get(q.trackId)!;
+    remember(q.trackId, hit);
+    return hit;
+  }
   // once the words are chosen, the lookups still running are dropped
   const stop = new AbortController();
   try {
@@ -440,7 +455,7 @@ async function lookUp(q: LyricsQuery, signal: AbortSignal): Promise<Lyrics | nul
   lookups.push(start(() => search({ track_name: unbracketed(first.title) }, first)));
 
   const done = (result: Lyrics) => {
-    found.set(q.trackId, result);
+    remember(q.trackId, result);
     return result;
   };
   if (picked) {
@@ -473,7 +488,7 @@ async function lookUp(q: LyricsQuery, signal: AbortSignal): Promise<Lyrics | nul
     throw failed;
   }
   if (busy) throw new Error("LRCLIB is busy, try again in a moment");
-  found.set(q.trackId, null);
+  remember(q.trackId, null);
   return null;
 }
 
@@ -497,7 +512,7 @@ export function undoLyricsPick(trackId: number, lyricsId: number): Lyrics | null
   else mine[String(trackId)] = previous.own;
   pickFile().patch({ byTrack });
   ownFile().patch({ byTrack: mine });
-  found.set(trackId, previous.lyrics);
+  remember(trackId, previous.lyrics);
   return previous.lyrics;
 }
 
@@ -508,7 +523,7 @@ export async function pickLyrics(trackId: number, lyricsId: number): Promise<Lyr
   if (!result) throw new Error("Lyrics record is unavailable");
   const own = ownFile().get().byTrack[String(trackId)];
   choiceUndo.save(trackId, lyricsId, { lyrics: found.get(trackId) ?? null, pick: pickFile().get().byTrack[String(trackId)], own });
-  found.set(trackId, result);
+  remember(trackId, result);
   pickFile().patch({ byTrack: { ...pickFile().get().byTrack, [String(trackId)]: lyricsId } });
   // a pick replaces one's own words
   const mine = { ...ownFile().get().byTrack };

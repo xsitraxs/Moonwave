@@ -1,5 +1,4 @@
 import { randomUUID } from "node:crypto";
-import { readFileSync, writeFileSync } from "node:fs";
 import { join as joinPath } from "node:path";
 import { app, nativeImage, net, Notification, type BrowserWindow } from "electron";
 import type { Look } from "@shared/ipc";
@@ -7,6 +6,7 @@ import { sanitizeThemeCss } from "@shared/themeCss";
 import { cleanThemeLook, type Friends, type Message, type RoomInvite, type SocialProfile, type SocialStatus, type SocialTrack, type SocialUpdate, type ThemeLook, type WsPage, type WsReported, type WsSort, type WsThemeFull, type SharedPlaylist } from "@shared/social";
 import { ScError } from "./soundcloud";
 import { prefs } from "./store";
+import { JsonFile } from "./store/json-file";
 import { forgetSecret, getSecret, setSecret } from "./store/secrets";
 import { readBackground, saveBackground } from "./system/background";
 import { log } from "./system/log";
@@ -34,27 +34,19 @@ interface Local {
   pinged: string;
 }
 const localPath = () => joinPath(app.getPath("userData"), "social.json");
-let local: Local | null = null;
+let localFile: JsonFile<Local> | null = null;
+const localStore = () =>
+  (localFile ??= new JsonFile<Local>(localPath(), { since: 0, v: -1, install: "", pinged: "" }, 1000, (m) => log("main", m)));
 
-function loc(): Local {
-  if (local) return local;
-  try {
-    local = { since: 0, v: -1, install: "", pinged: "", ...(JSON.parse(readFileSync(localPath(), "utf8")) as Partial<Local>) };
-  } catch {
-    local = { since: 0, v: -1, install: "", pinged: "" };
-  }
-  if (!local.install) {
-    local.install = randomUUID();
-    saveLocal();
-  }
-  return local;
+function loc(): Readonly<Local> {
+  const s = localStore();
+  if (!s.get().install) s.patch({ install: randomUUID() });
+  return s.get();
 }
-function saveLocal() {
-  try {
-    writeFileSync(localPath(), JSON.stringify(local));
-  } catch {
-    /* next time */
-  }
+
+/** social.json out now, synchronously (on quit). */
+export function flushSocial() {
+  localFile?.flush();
 }
 
 // ---- requests -----------------------------------------------------------------------------------------------------
@@ -135,8 +127,7 @@ export async function join(name: string): Promise<SocialStatus> {
   const r = await api<{ code: string; secret: string; name: string }>("POST", "/v1/register", { body: { name }, auth: false });
   setSecret("socialSecret", r.secret);
   profile = { code: r.code, name: r.name, shareNow: false };
-  Object.assign(loc(), { since: 0, v: -1 });
-  saveLocal();
+  localStore().patch({ since: 0, v: -1 });
   startPolling();
   return { available: true, profile };
 }
@@ -153,8 +144,7 @@ export async function leave(): Promise<SocialStatus> {
   forgetSecret("socialSecret");
   profile = null;
   friends = null;
-  Object.assign(loc(), { since: 0, v: -1 });
-  saveLocal();
+  localStore().patch({ since: 0, v: -1 });
   return { available: !!BASE, profile: null };
 }
 
@@ -222,12 +212,15 @@ export async function poll() {
     const s = loc();
     const first = s.v === -1;
     const u = await api<SocialUpdate>("GET", `/v1/updates?since=${s.since}&v=${s.v}`);
+    // the poll's place is only written when it actually moved: an empty answer (nothing new) touches no disk at all
+    let since = s.since;
+    let v = s.v;
     if (u.friends) {
       friends = u.friends;
-      s.v = u.friends.v;
+      v = u.friends.v;
     }
     if (u.messages.length) {
-      s.since = Math.max(s.since, ...u.messages.map((m) => m.id));
+      since = Math.max(since, ...u.messages.map((m) => m.id));
       // the very first poll after joining or reinstalling only catches up, without pop-ups
       if (!first) void popups(u.messages);
     }
@@ -236,7 +229,7 @@ export async function poll() {
       shownInvites.add(`${inv.room}:${inv.at}`);
       if (!first) invitePopup(inv);
     }
-    saveLocal();
+    if (since !== s.since || v !== s.v) localStore().patch({ since, v });
     send(win(), "social:update", u);
   } catch (e) {
     if (!(e instanceof ScError) || e.code !== "offline") log("main", `social poll: ${e instanceof Error ? e.message : String(e)}`);
@@ -330,8 +323,7 @@ async function ping() {
   if (s.pinged === today) return;
   try {
     await api("POST", "/v1/ping", { body: { install: s.install, version: app.getVersion() }, auth: false });
-    s.pinged = today;
-    saveLocal();
+    localStore().patch({ pinged: today });
   } catch {
     /* tomorrow, or on the next start */
   }
@@ -369,7 +361,7 @@ export async function wsPublish(t: { name: string; description: string; withBack
   needProfile();
   const look = prefs().look;
   // a big video comes fitted to 25 MB by the page (2K, shortened to a smooth loop when needed)
-  const bg = !t.withBackground || look.bg !== "file" ? null : t.video ? { data: Buffer.from(t.video), ext: "mp4" } : readBackground(look.bgFile);
+  const bg = !t.withBackground || look.bg !== "file" ? null : t.video ? { data: Buffer.from(t.video), ext: "mp4" } : await readBackground(look.bgFile);
   if (bg && bg.data.length > 25 * 1024 * 1024) throw new ScError("unknown", "The background is too big for the workshop (25 MB at most)");
   const picture = preview;
   if (!picture) throw new ScError("unknown", "no picture of the look");
@@ -393,7 +385,7 @@ export async function wsInstall(id: string): Promise<Look> {
   if (t.background && EXT[t.background]) {
     const res = await net.fetch(`${BASE}/v1/themes/${encodeURIComponent(id)}/background`, { signal: AbortSignal.timeout(180_000) });
     if (!res.ok) throw new ScError("unknown", "The theme's background didn't download");
-    const saved = saveBackground(Buffer.from(await res.arrayBuffer()), EXT[t.background]!);
+    const saved = await saveBackground(Buffer.from(await res.arrayBuffer()), EXT[t.background]!);
     file = { bgFile: saved.file, bgFileType: saved.type };
   } else if (bg === "file") bg = "liquid";
   if (joined()) void api("POST", `/v1/themes/${encodeURIComponent(id)}/install`).catch(() => undefined);

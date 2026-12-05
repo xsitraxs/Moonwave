@@ -7,7 +7,7 @@ import { bringOverOldData, skipOnCopy } from "./data-move.ts";
 
 test("the library and settings come over on every platform", () => {
   for (const platform of ["win32", "darwin", "linux"]) {
-    for (const p of ["settings.json", "local-playlists.json", "local-likes.json", "lyrics-own.json", "backgrounds/bg-1.mp4", "models/whisper/model.onnx", "logs/main.log"]) {
+    for (const p of ["settings.json", "playback-state.json", "local-playlists.json", "local-likes.json", "lyrics-own.json", "backgrounds/bg-1.mp4", "models/whisper/model.onnx", "logs/main.log"]) {
       assert.equal(skipOnCopy(p, platform), false, `${platform} ${p}`);
     }
   }

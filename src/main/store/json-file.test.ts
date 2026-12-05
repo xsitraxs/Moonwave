@@ -75,3 +75,49 @@ test("a failed write keeps the change in memory, is logged, and is retried", asy
   assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { volume: 0.1, name: "none" }, "the retry writes it once the disk lets it");
   file.flush();
 });
+
+test("a debounced patch persists on its own (async), without flush() being called", async () => {
+  const dir = folder();
+  const path = join(dir, "settings.json");
+  const file = new JsonFile<Doc>(path, defaults, 5, () => undefined);
+
+  file.patch({ volume: 0.2 });
+  // still inside the debounce window (same synchronous turn): nothing written yet, and flush() was never called
+  assert.equal(existsSync(path), false, "the write waits for the debounce, off the synchronous path");
+
+  await sleep(60);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { volume: 0.2, name: "none" }, "the debounced write landed by itself");
+});
+
+test("a synchronous flush() during an async write wins, and the stale async write does not overwrite it", async () => {
+  const dir = folder();
+  const path = join(dir, "settings.json");
+  const file = new JsonFile<Doc>(path, defaults, 5, () => undefined);
+
+  file.patch({ volume: 0.1 });
+  const writing = file.flushAsync();
+  // the async write is in flight now (same turn, before any of its awaits can land): newer data, flushed synchronously
+  file.patch({ volume: 0.9, name: "synced" });
+  file.flush();
+  await writing;
+
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { volume: 0.9, name: "synced" }, "the synchronous flush is the final word on disk");
+  assert.deepEqual(readdirSync(dir), ["settings.json"], "neither temp file is left behind");
+});
+
+test("rapid patches coalesce into one clean final state on disk", async () => {
+  const dir = folder();
+  const path = join(dir, "settings.json");
+  const file = new JsonFile<Doc>(path, defaults, 5, () => undefined);
+
+  file.patch({ volume: 0.1 });
+  file.patch({ volume: 0.3, name: "second" });
+  file.patch({ volume: 0.7 });
+  file.patch({ name: "final" });
+
+  await sleep(80);
+  assert.deepEqual(JSON.parse(readFileSync(path, "utf8")), { volume: 0.7, name: "final" }, "only the latest patches survive, whole");
+  assert.deepEqual(file.get(), { volume: 0.7, name: "final" });
+  // no temp file is left behind by the serialized writes
+  assert.deepEqual(readdirSync(dir), ["settings.json"]);
+});
