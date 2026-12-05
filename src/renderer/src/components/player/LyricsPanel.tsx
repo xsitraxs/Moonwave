@@ -10,7 +10,7 @@ import type { Lyrics, LyricsHit, SyncRequest, Track } from "@shared/types";
 import { useT } from "@/i18n";
 import { duration } from "@/lib/format";
 import { currentTime } from "@/audio/engine";
-import { getActivity } from "@/lib/activity";
+import { getActivity, subscribeActivity } from "@/lib/activity";
 import { fastLines, lineIndexAt } from "@/lib/lyricsTiming";
 import { addTapMark, tapSyncAction, undoTapPosition } from "@/lib/tapSync";
 import { syncLyrics, useLyricsSync } from "@/lib/lyricsSync";
@@ -313,21 +313,34 @@ function SyncedLines({ lines }: { lines: NonNullable<Lyrics["synced"]> }) {
 
   // the engine time, not the position state (which ticks 4 times a second): fresh enough to sit on the beat, but
   // the panel still re-renders only when the lit line actually changes. A seek paused still reaches the position
-  // subscription at once.
+  // subscription at once; while paused or hidden, no 150 ms polling interval runs.
   useEffect(() => {
     const apply = () => {
       const cur = lineIndexAt(lines, currentTime());
       markAt(cur);
       if (cur >= 0 && Date.now() - userScroll.current >= 4000) markAway(false);
     };
+    let timer = 0;
+    const sync = () => {
+      if (timer) {
+        window.clearInterval(timer);
+        timer = 0;
+      }
+      if (usePlayer.getState().status === "playing" && getActivity() !== "hidden") {
+        apply();
+        timer = window.setInterval(apply, 150);
+      }
+    };
     apply();
-    const timer = window.setInterval(() => {
-      if (getActivity() !== "hidden") apply();
-    }, 150);
-    const off = usePosition.subscribe(apply);
+    sync();
+    const offPos = usePosition.subscribe(apply);
+    const offActivity = subscribeActivity(sync);
+    const offPlayer = usePlayer.subscribe((s, prev) => s.status !== prev.status && sync());
     return () => {
-      window.clearInterval(timer);
-      off();
+      if (timer) window.clearInterval(timer);
+      offPos();
+      offActivity();
+      offPlayer();
     };
   }, [lines]);
 

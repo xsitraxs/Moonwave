@@ -1,5 +1,5 @@
 import { useVirtualizer } from "@tanstack/react-virtual";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { QueueSource, Track } from "@shared/types";
 import { useT } from "@/i18n";
 import { useVisibleTracks } from "@/lib/hidden";
@@ -64,6 +64,16 @@ export default function TrackList({ tracks: all, source, hasMore = false, loadin
     return () => ro.disconnect();
   }, [scroller]);
 
+  // stable key per track occurrence: inserting/filtering at the top shifts indices without remounting every row
+  const rowKeys = useMemo(() => {
+    const counts = new Map<number, number>();
+    return tracks.map((tr) => {
+      const n = counts.get(tr.id) ?? 0;
+      counts.set(tr.id, n + 1);
+      return n === 0 ? String(tr.id) : `${tr.id}:${n}`;
+    });
+  }, [tracks]);
+
   // the app does not use the React Compiler; the virtualizer re-renders this list itself
   // eslint-disable-next-line react-hooks/incompatible-library
   const virtualizer = useVirtualizer({
@@ -73,8 +83,9 @@ export default function TrackList({ tracks: all, source, hasMore = false, loadin
     // restores when you come back to a page: start from wherever the scroller already is
     initialOffset: () => scroller?.scrollTop ?? 0,
     estimateSize: () => ROW_HEIGHT,
-    overscan: 10,
+    overscan: 8,
     scrollMargin: margin,
+    getItemKey: (index) => rowKeys[index] ?? index,
   });
   const items = virtualizer.getVirtualItems();
   const lastIndex = items[items.length - 1]?.index ?? -1;
@@ -99,7 +110,7 @@ export default function TrackList({ tracks: all, source, hasMore = false, loadin
         {items.map((item) => {
           const track = tracks[item.index]!;
           return (
-            <div key={`${track.id}-${item.index}`} className="absolute left-0 top-0 w-full" style={{ height: ROW_HEIGHT, transform: `translateY(${item.start - margin}px)` }}>
+            <div key={item.key} className="absolute left-0 top-0 w-full" style={{ height: ROW_HEIGHT, transform: `translateY(${item.start - margin}px)` }}>
               <TrackRow track={track} index={item.index} current={track.id === currentId} playing={track.id === currentId && playing} focused={item.index === focusedIndex} onPlay={onPlay} />
             </div>
           );

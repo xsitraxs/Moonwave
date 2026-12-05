@@ -71,7 +71,7 @@ export function Stations() {
       {seeds.length ? (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-x-5 gap-y-7">
           {seeds.map((s) => (
-            <button key={s.id} type="button" aria-label={t.stationOf(s.title)} onClick={() => start(s)} disabled={busy !== null} className="group min-w-0 text-left disabled:opacity-70">
+            <button key={s.id} type="button" aria-label={t.stationOf(s.title)} onClick={() => start(s)} disabled={busy !== null} className="cv-card group min-w-0 text-left disabled:opacity-70">
               <span className="relative block aspect-square overflow-hidden rounded-md bg-[var(--paper)] shadow-[0_10px_24px_rgba(0,0,0,0.35)]">
                 {s.artworkUrl ? <img src={artwork(s.artworkUrl, "t300x300") ?? undefined} alt="" loading="lazy" className="h-full w-full scale-110 object-cover blur-[2px] brightness-75" draggable={false} /> : <span className="stipple-night block h-full w-full" />}
                 <span className="absolute inset-0 grid place-items-center">
@@ -113,7 +113,7 @@ export function Following() {
         <>
           <div className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-x-5 gap-y-7">
             {users.map((u) => (
-              <button key={u.id} type="button" onClick={() => go({ name: "profile", userId: u.id })} className="group min-w-0 text-center">
+              <button key={u.id} type="button" onClick={() => go({ name: "profile", userId: u.id })} className="cv-card group min-w-0 text-center">
                 <span className="mx-auto block aspect-square w-full overflow-hidden rounded-full bg-[var(--paper)] shadow-[0_10px_24px_rgba(0,0,0,0.35)] transition-transform motion-color group-hover:-translate-y-0.5 motion-reduce:group-hover:translate-y-0">
                   {u.avatarUrl ? <img src={artwork(u.avatarUrl, "t300x300") ?? undefined} alt="" loading="lazy" className="h-full w-full object-cover" draggable={false} /> : <span className="stipple-night block h-full w-full" />}
                 </span>

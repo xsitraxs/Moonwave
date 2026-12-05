@@ -672,6 +672,12 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     el.scrollTo({ top, behavior: fast || still ? "instant" : "smooth" });
   }, [at, fast, still, lines]);
 
+  // paint the newly mounted active line's word spans right after `at` commits, so `--k` is never 0% for one frame
+  useLayoutEffect(() => {
+    paint();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [at, lines, still]);
+
   return (
     <div className="relative h-full min-h-0 w-full">
       <div
@@ -695,32 +701,51 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
         <div className="h-[32%]" />
         {lines.map((l, i) => {
           const d = Math.abs(i - at);
+          const active = i === at;
           return (
             <button
               key={`${l.t}-${i}`}
               type="button"
               data-line={i}
-              aria-current={i === at ? "true" : undefined}
+              aria-current={active ? "true" : undefined}
               onClick={() => {
                 userScroll.current = 0;
                 markAway(false);
                 player.seek(l.t);
               }}
-              className={`np-line ${i === at ? "on" : d === 1 ? "near" : d > 2 ? "far" : ""}`}
+              className={`np-line ${active ? "on" : d === 1 ? "near" : d > 2 ? "far" : ""}`}
             >
               {l.words?.length ? (
-                l.words.map((w, j) => (
-                  <span key={j} className={w.bg ? "w bg" : "w"}>
-                    {w.text}
-                  </span>
-                ))
+                active ? (
+                  l.words.map((w, j) => (
+                    <span key={j} className={w.bg ? "w bg" : "w"}>
+                      {w.text}
+                    </span>
+                  ))
+                ) : l.words.some((w) => w.bg) ? (
+                  l.words.map((w, j) =>
+                    w.bg ? (
+                      <span key={j} className="w bg">
+                        {w.text}
+                      </span>
+                    ) : (
+                      w.text
+                    ),
+                  )
+                ) : (
+                  l.text
+                )
               ) : words[i]!.length ? (
-                words[i]!.map((w, j) => (
-                  <span key={j}>
-                    {j > 0 && " "}
-                    <span className="w">{w}</span>
-                  </span>
-                ))
+                active ? (
+                  words[i]!.map((w, j) => (
+                    <span key={j}>
+                      {j > 0 && " "}
+                      <span className="w">{w}</span>
+                    </span>
+                  ))
+                ) : (
+                  words[i]!.join(" ")
+                )
               ) : (
                 <span className="np-gap">{studioWords ? t.instrumentalShort : "♪"}</span>
               )}

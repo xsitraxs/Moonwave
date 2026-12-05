@@ -1395,3 +1395,10 @@ html[data-platform="darwin"] .mini-header { padding-left: 76px; }
   background: var(--accent);
   box-shadow: 0 0 0 3px rgba(var(--accent-rgb), 0.25);
 }
+
+/* offscreen layout/paint skipping for large playlist/artist/station grids */
+.cv-card {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 230px;
+}
+
