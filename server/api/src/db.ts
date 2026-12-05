@@ -1,6 +1,6 @@
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type StatementSync } from "node:sqlite";
 import { dataDir } from "./data-dir.ts";
 
 export const DATA = dataDir(process.env.DATA_DIR, import.meta.dirname);
@@ -32,6 +32,10 @@ CREATE TABLE IF NOT EXISTS friends (
   PRIMARY KEY (a, b),
   CHECK (a < b)
 );
+-- a friendship is stored once, lowest id first, so finding "everyone who has me" needs its own index on b
+CREATE INDEX IF NOT EXISTS friends_b ON friends (b);
+-- how many requests a device has out (capped when it adds another friend)
+CREATE INDEX IF NOT EXISTS friends_pending ON friends (asked_by) WHERE accepted = 0;
 CREATE TABLE IF NOT EXISTS messages (
   id INTEGER PRIMARY KEY,
   sender INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -43,6 +47,11 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_recipient ON messages (recipient, id);
 CREATE INDEX IF NOT EXISTS messages_pair ON messages (sender, recipient, id);
+-- the unread badge every poll asks for, and "mark this chat heard": both look only at rows nobody has seen yet, so the
+-- index stays as small as the backlog however long the history grows
+CREATE INDEX IF NOT EXISTS messages_unread ON messages (recipient, sender) WHERE seen = 0;
+-- the states a sender polls for, newest first
+CREATE INDEX IF NOT EXISTS messages_sender_state ON messages (sender, id DESC) WHERE state != '';
 -- what Moonwave is playing, for everyone's home screen: SoundCloud track ids only (the apps read titles and covers from
 -- SoundCloud itself), when last played and how often lately; nothing about who played them
 CREATE TABLE IF NOT EXISTS listening (
@@ -93,6 +102,8 @@ CREATE TABLE IF NOT EXISTS themes (
 );
 CREATE INDEX IF NOT EXISTS themes_new ON themes (published, hidden, created);
 CREATE INDEX IF NOT EXISTS themes_top ON themes (published, hidden, likes);
+-- "my themes" in the workshop, and taking everything with it when a device is deleted
+CREATE INDEX IF NOT EXISTS themes_author ON themes (author, created DESC);
 CREATE TABLE IF NOT EXISTS theme_votes (
   theme TEXT NOT NULL REFERENCES themes(id) ON DELETE CASCADE,
   device INTEGER NOT NULL REFERENCES devices(id) ON DELETE CASCADE,
@@ -128,10 +139,26 @@ if (!columns("messages").includes("playlist")) db.exec("ALTER TABLE messages ADD
 
 export type Row = Record<string, string | number | bigint | Uint8Array | null>;
 
+/**
+ * Compiling a query is the expensive part of running it, and the same few dozen strings are compiled again for every
+ * request (a poll alone runs four of them), so each is prepared once and kept: node:sqlite hands back the same
+ * compiled statement, which stays valid for as long as the database is open.
+ */
+const stmts = new Map<string, StatementSync>();
+
+const stmt = (sql: string): StatementSync => {
+  let s = stmts.get(sql);
+  if (!s) {
+    s = db.prepare(sql);
+    stmts.set(sql, s);
+  }
+  return s;
+};
+
 /** node:sqlite accepts Uint8Array/Buffer for BLOB params — the types must not pretend otherwise. */
-export const one = (sql: string, ...args: (string | number | bigint | Uint8Array | null)[]) => db.prepare(sql).get(...args) as Row | undefined;
-export const all = (sql: string, ...args: (string | number | bigint | Uint8Array | null)[]) => db.prepare(sql).all(...args) as Row[];
-export const run = (sql: string, ...args: (string | number | bigint | Uint8Array | null)[]) => db.prepare(sql).run(...args);
+export const one = (sql: string, ...args: (string | number | bigint | Uint8Array | null)[]) => stmt(sql).get(...args) as Row | undefined;
+export const all = (sql: string, ...args: (string | number | bigint | Uint8Array | null)[]) => stmt(sql).all(...args) as Row[];
+export const run = (sql: string, ...args: (string | number | bigint | Uint8Array | null)[]) => stmt(sql).run(...args);
 
 export function tx<T>(fn: () => T): T {
   db.exec("BEGIN");
