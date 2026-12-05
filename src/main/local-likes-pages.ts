@@ -100,7 +100,8 @@ export function localLikesProvider(p: MusicProvider, on: () => boolean, backing:
       // the first page: this computer's likes (newest first), then SoundCloud's first page once they run out
       const ids = localIds();
       const mine = ids.length ? await p.getTracks(ids.slice(0, LOCAL_PAGE)) : [];
-      if (mine.length >= LOCAL_PAGE) return { items: mine, next: `${LOCAL_CURSOR}${LOCAL_PAGE}` };
+      if (ids.length > LOCAL_PAGE) return { items: mine, next: `${LOCAL_CURSOR}${LOCAL_PAGE}` };
+      if (mine.length >= LOCAL_PAGE) return { items: mine, next: SC_START_CURSOR };
       const sc = await firstScPage();
       return { items: [...mine, ...sc.items], next: sc.next };
     },
@@ -124,13 +125,12 @@ export function localLikesProvider(p: MusicProvider, on: () => boolean, backing:
     },
     async unlike(id: number) {
       if (!on()) return p.unlike(id);
-      const s = likes();
-      const wasHere = s.liked.some((l) => l.id === id);
-      const liked = s.liked.filter((l) => l.id !== id);
+      const wasHere = likes().liked.some((l) => l.id === id);
       // a SoundCloud like: hidden here (SoundCloud keeps it — no request goes there)
       const hide = !wasHere || (await scIds()).includes(id);
       // read again after the request: a like added meanwhile must not be written away
-      backing().patch({ liked, ...(hide ? { hidden: [...new Set([...likes().hidden, id])] } : {}) });
+      const fresh = likes();
+      backing().patch({ liked: fresh.liked.filter((l) => l.id !== id), ...(hide ? { hidden: [...new Set([...fresh.hidden, id])] } : {}) });
       notify();
     },
   };

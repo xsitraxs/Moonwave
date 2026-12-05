@@ -226,3 +226,43 @@ test("unlike: one write; a SoundCloud like is hidden here instead", async () => 
   );
   assert.deepEqual(store.get().hidden, [9001]);
 });
+
+test("first page keeps paging past 50 even when a liked track was deleted on SoundCloud, and exactly 50 hands off to local:sc", async () => {
+  // 80 local likes, with track 75 missing on SoundCloud -> first batch returns 49 items, must still point to local:50
+  const store80 = memoryStore({ liked: likes(80).liked, hidden: [] });
+  const providerWithDeleted = {
+    ...fakeProvider().provider,
+    async getTracks(ids: number[]) {
+      return ids.filter((id) => id !== 75).map(track);
+    },
+  } as unknown as MusicProvider;
+  const p80 = wrap(providerWithDeleted, () => true, () => store80);
+  const first80 = await p80.getLikes(null);
+  assert.equal(first80.items.length, 49);
+  assert.equal(first80.next, `${LOCAL_CURSOR}50`, "more local likes follow even if one track in the first 50 is gone");
+
+  // exactly 50 local likes, all present -> next is local:sc (not local:50), avoiding a redundant local round-trip
+  const store50 = memoryStore({ liked: likes(50).liked, hidden: [] });
+  const { provider, calls } = fakeProvider();
+  const p50 = wrap(provider, () => true, () => store50);
+  const first50 = await p50.getLikes(null);
+  assert.equal(first50.items.length, 50);
+  assert.equal(first50.next, SC_START_CURSOR);
+  assert.deepEqual(calls.likes, []);
+});
+
+test("unlike preserves a concurrent like added while getLikedIds is awaiting", async () => {
+  const store = memoryStore({ liked: [{ id: 9001, at: 1 }], hidden: [] });
+  const provider = {
+    ...fakeProvider().provider,
+    async getLikedIds() {
+      // user likes track 42 while scIds() is in flight
+      store.patch({ liked: [...store.get().liked, { id: 42, at: 2 }] });
+      return [9001];
+    },
+  } as unknown as MusicProvider;
+  const p = wrap(provider, () => true, () => store);
+  await p.unlike(9001);
+  assert.deepEqual(store.get().liked.map((l) => l.id), [42], "concurrent like 42 is preserved");
+  assert.deepEqual(store.get().hidden, [9001]);
+});
