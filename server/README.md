@@ -140,3 +140,12 @@ All JSON. A device registers once and keeps its secret; requests carry `Authoriz
 | `PUT /v1/themes/:id/background`, `PUT /v1/themes/:id/preview` | raw file bodies |
 | `GET /v1/themes/:id`, `…/background`, `…/preview` | a theme and its files |
 | `POST /v1/themes/:id/like\|install\|report`, `DELETE /v1/themes/:id` | |
+
+### Storage limits
+
+Each device can keep up to 30 themes. Theme files (including orphaned files) share a 1 GiB quota, and encrypted
+backup payloads share a separate 1 GiB quota. Uploads over a quota return HTTP 507; theme replacement requires room for
+both the old and new file until the replacement is saved. Existing data is not deleted when limits are reached.
+These are application-level limits, not filesystem reservations: SQLite, its WAL, other data and temporary files use
+additional space, and multiple API processes must not write the same data directory. Operators should also enforce a
+filesystem/container volume quota, monitor free space and arrange backups/cleanup.

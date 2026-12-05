@@ -1,6 +1,6 @@
 import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
-import { rm, stat, writeFile } from "node:fs/promises";
+import { open, readdir, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
 import { join } from "node:path";
 import { all, DATA, one, run, tx, type Row } from "./db.ts";
@@ -424,6 +424,7 @@ async function stillOn(c: Ctx) {
 // ---- backups ------------------------------------------------------------------------------------------------------
 
 const BACKUP_MAX = 4 * 1024 * 1024;
+const BACKUP_QUOTA = 1024 * 1024 * 1024;
 /** copies nobody updated for half a year go */
 const BACKUP_KEEP = 183 * DAY;
 setInterval(() => run("DELETE FROM backups WHERE updated < ?", Date.now() - BACKUP_KEEP), DAY).unref();
@@ -440,6 +441,12 @@ async function putBackup(c: Ctx) {
   if (!was) limit(`backup-new:${c.ip}`, 10, DAY);
   const data = await readBody(c.req, BACKUP_MAX);
   if (data.length < 32 || data.subarray(0, 4).toString() !== "SCB1") fail(400, "not a backup");
+  // Another request may have created this id while its body was being read. Recheck ownership and quota;
+  // there is no await between these checks and the write on the single SQLite writer.
+  const current = one("SELECT write_hash, length(data) AS size FROM backups WHERE id = ?", id);
+  if (current && current.write_hash !== sha(token)) fail(403, "not your backup");
+  const used = Number(one("SELECT COALESCE(SUM(length(data)), 0) AS size FROM backups")?.size ?? 0);
+  if (used - Number(current?.size ?? 0) + data.length > BACKUP_QUOTA && data.length > Number(current?.size ?? 0)) fail(507, "backup storage quota reached");
   run("INSERT INTO backups (id, write_hash, data, updated) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated = excluded.updated", id, sha(token), data, Date.now());
   send(c.res, 204, null);
 }
@@ -527,7 +534,8 @@ const themeOut = (t: Row, extra: Record<string, unknown> = {}) => ({
 });
 
 function optionalMe(c: Ctx): Row | null {
-  return c.req.headers.authorization ? me(c) : null;
+  const auth = String(c.req.headers.authorization ?? "");
+  return auth && !auth.startsWith("Admin ") ? me(c) : null;
 }
 
 function listThemes(c: Ctx) {
@@ -569,6 +577,8 @@ async function createTheme(c: Ctx) {
   const d = me(c);
   limit(`theme:${d.id}`, 10, DAY);
   const body = await readJson(c.req, 64 * 1024);
+  // Check after reading the body: no await between the count and insert, even for concurrent requests.
+  if (Number(one("SELECT COUNT(*) AS n FROM themes WHERE author = ?", d.id)?.n) >= 30) fail(409, "theme limit reached");
   const id = randomBytes(8).toString("base64url").slice(0, 10);
   run(
     "INSERT INTO themes (id, author, name, description, look, css, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
@@ -603,32 +613,63 @@ function ownTheme(c: Ctx) {
   return t;
 }
 
+// A process-wide queue covers the quota check, write, row update and cleanup together. Count actual files,
+// including orphaned files left by a crash; never subtract the old file before the replacement is on disk.
+// Deployments must run a single API writer for this data directory (as in the supplied compose setup).
+const THEME_QUOTA = 1024 * 1024 * 1024;
+let themeWrites: Promise<void> = Promise.resolve();
+async function withThemeWrite<T>(work: () => Promise<T>): Promise<T> {
+  const previous = themeWrites;
+  let release!: () => void;
+  themeWrites = new Promise<void>((resolve) => { release = resolve; });
+  await previous;
+  try { return await work(); } finally { release(); }
+}
+async function checkThemeQuota(bytes: number) {
+  const dir = join(DATA, "themes");
+  let used = 0;
+  for (const name of await readdir(dir)) {
+    try { used += (await stat(join(dir, name))).size; }
+    catch (e) { if ((e as NodeJS.ErrnoException).code !== "ENOENT") throw e; }
+  }
+  if (used + bytes > THEME_QUOTA) fail(507, "theme storage quota reached");
+}
+
 async function putBackground(c: Ctx) {
-  const t = ownTheme(c);
+  const owner = ownTheme(c).author;
   const body = await readBody(c.req, 25 * 1024 * 1024);
   const type = sniff(body) ?? fail(415, "png, jpeg, gif, webp, mp4 or webm only");
-  const old = t.bg ? String(t.bg) : "";
-  const name = `${t.id}-bg-${Date.now().toString(36)}.${EXT[type]}`;
-  // the new file is on disk before the row points at it, and the old one goes only after: a write that fails leaves
-  // the theme as it was instead of without a background
-  await writeFile(join(DATA, "themes", name), body);
-  run("UPDATE themes SET bg = ?, bg_type = ? WHERE id = ?", name, type, t.id);
-  if (old && old !== name) await safeUnlink(old);
-  send(c.res, 204, null);
+  await saveThemeFile(c, body, type, "bg", owner);
 }
 
 /** The preview is the last step of making a theme: with it the theme shows in the workshop. */
 async function putPreview(c: Ctx) {
-  const t = ownTheme(c);
+  const owner = ownTheme(c).author;
   const body = await readBody(c.req, 1.5 * 1024 * 1024);
   const type = sniff(body);
   if (!type?.startsWith("image/") || type === "image/gif") fail(415, "png, jpeg or webp only");
-  const old = t.preview ? String(t.preview) : "";
-  const name = `${t.id}-pv-${Date.now().toString(36)}.${EXT[type!]}`;
-  // as with the background: published only once the file it shows is there
-  await writeFile(join(DATA, "themes", name), body);
-  run("UPDATE themes SET preview = ?, published = 1 WHERE id = ?", name, t.id);
-  if (old && old !== name) await safeUnlink(old);
+  await saveThemeFile(c, body, type!, "preview", owner);
+}
+
+async function saveThemeFile(c: Ctx, body: Buffer, type: string, which: "bg" | "preview", owner: Row[string]) {
+  await withThemeWrite(async () => {
+    const t = themeRow(c.params[0]!); // recheck ownership/existence after waiting for other writers
+    if (t.author !== owner) fail(403, "not your theme");
+    await checkThemeQuota(body.length);
+    const old = t[which] ? String(t[which]) : "";
+    const name = `${t.id}-${which === "bg" ? "bg" : "pv"}-${randomBytes(12).toString("hex")}.${EXT[type]}`;
+    const path = join(DATA, "themes", name);
+    const file = await open(path, "wx");
+    try {
+      try { await file.writeFile(body); } finally { await file.close(); }
+      if (which === "bg") run("UPDATE themes SET bg = ?, bg_type = ? WHERE id = ?", name, type, t.id);
+      else run("UPDATE themes SET preview = ?, published = 1 WHERE id = ?", name, t.id);
+    } catch (e) {
+      await safeUnlink(name);
+      throw e;
+    }
+    if (old) await safeUnlink(old);
+  });
   send(c.res, 204, null);
 }
 
@@ -705,8 +746,10 @@ async function removeThemeFiles(id: string): Promise<void> {
 async function deleteTheme(c: Ctx) {
   const t = themeRow(c.params[0]!);
   if (!isAdmin(c) && t.author !== me(c).id) fail(403, "not your theme");
-  await removeThemeFiles(String(t.id));
-  run("DELETE FROM themes WHERE id = ?", t.id);
+  await withThemeWrite(async () => {
+    await removeThemeFiles(String(t.id));
+    run("DELETE FROM themes WHERE id = ?", t.id);
+  });
   send(c.res, 204, null);
 }
 
@@ -783,18 +826,23 @@ function adminDecideLyrics(c: Ctx, approve: boolean) {
 
 // ---- moderation ---------------------------------------------------------------------------------------------------
 
+const adminChecks = new WeakMap<IncomingMessage, boolean>();
 function isAdmin(c: Ctx) {
+  const cached = adminChecks.get(c.req);
+  if (cached !== undefined) return cached;
   const token = process.env.ADMIN_TOKEN ?? "";
   const auth = String(c.req.headers.authorization ?? "");
-  if (token.length < 24 || !auth.startsWith("Admin ")) return false;
-  const a = Buffer.from(sha(auth.slice(6).trim()));
-  const b = Buffer.from(sha(token));
-  return timingSafeEqual(a, b);
+  if (!auth.startsWith("Admin ")) return false;
+  const valid = token.length >= 24 && timingSafeEqual(Buffer.from(sha(auth.slice(6).trim())), Buffer.from(sha(token)));
+  if (!valid) limit(`admin-miss:${c.ip}`, 10, HOUR);
+  adminChecks.set(c.req, valid);
+  return valid;
 }
 
 function admin(c: Ctx) {
   if (!isAdmin(c)) {
-    limit(`admin-miss:${c.ip}`, 10, HOUR);
+    // Missing or non-Admin credentials are also limited on moderation endpoints.
+    if (!String(c.req.headers.authorization ?? "").startsWith("Admin ")) limit(`admin-miss:${c.ip}`, 10, HOUR);
     fail(404, "not found");
   }
 }
@@ -918,7 +966,9 @@ export async function route(c: Omit<Ctx, "params" | "query">) {
     if (!m) continue;
     pathMatched = true;
     if (method !== c.req.method) continue;
-    await handler({ ...c, params: m.slice(1), query: u.searchParams });
+    const ctx = { ...c, params: m.slice(1), query: u.searchParams };
+    if (String(c.req.headers.authorization ?? "").startsWith("Admin ")) isAdmin(ctx);
+    await handler(ctx);
     return;
   }
   throw new HttpError(pathMatched ? 405 : 404, pathMatched ? "method not allowed" : "not found");

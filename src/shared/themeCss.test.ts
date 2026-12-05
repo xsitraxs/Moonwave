@@ -52,6 +52,9 @@ test("urls, imports, fonts and images are refused after their escapes are decode
 test("html, body and :root are not selectors a theme may use", () => {
   assert.equal(css("body .a{color:red}"), "");
   assert.equal(css("html{color:red}"), "");
+  assert.equal(css("\\62 ody .a{color:red}"), "");
+  assert.equal(css(":is(body .a){color:red}"), "");
+  assert.equal(css(":not(:root) .a{color:red}"), "");
   assert.equal(css(":root{--x:1}"), "");
   // a class named like it is fine
   assert.match(css(".body-copy{color:#fff}"), /\.body-copy/);

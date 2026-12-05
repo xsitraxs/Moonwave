@@ -1,5 +1,5 @@
 /// <reference lib="dom" />
-import { readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, BrowserWindow, session, shell } from "electron";
 import onestCyr400 from "@fontsource/onest/files/onest-cyrillic-400-normal.woff2?asset";
@@ -253,6 +253,32 @@ const lockPermissionsOnce = (ses: Electron.Session) => {
 
 const toItems = (tracks: VkTrack[]): ImportItem[] => tracks.map((t) => ({ title: withVersion(t.title, t.version), artist: t.artist, durationMs: t.durationMs }));
 
+/** Apply the same policy recursively to every VK popup before it can navigate. */
+function protectVkContents(contents: Electron.WebContents, children: Set<BrowserWindow>) {
+  const navigate = (e: Electron.Event, url: string) => {
+    if (vkMayNavigate(url)) return;
+    e.preventDefault();
+    if (/^https:\/\//i.test(url)) void shell.openExternal(url);
+  };
+  contents.on("will-navigate", navigate);
+  contents.on("will-redirect", navigate);
+  contents.setWindowOpenHandler(({ url }) => {
+    try {
+      const u = new URL(url);
+      if (u.protocol === "https:" && HOSTS.test(u.hostname)) return { action: "allow" };
+    } catch {
+      return { action: "deny" };
+    }
+    if (/^https:\/\//i.test(url)) void shell.openExternal(url);
+    return { action: "deny" };
+  });
+  contents.on("did-create-window", (child) => {
+    children.add(child);
+    child.once("closed", () => children.delete(child));
+    protectVkContents(child.webContents, children);
+  });
+}
+
 /**
  * The VK window: `target` — a pasted playlist link (read as soon as it shows), or null — "My music" to start from,
  * the person choosing what to bring. Resolves with the tracks; fails when the window is closed first.
@@ -280,22 +306,8 @@ export function readVk(target: { url: string; key: string } | null, parent: Brow
   });
   win.on("page-title-updated", (e) => e.preventDefault());
   win.webContents.setUserAgent(chromeUserAgent());
-  // a link out of the page (a redirect VK scripts do themselves, not a clicked one) leaves the window only for VK
-  win.webContents.on("will-navigate", (e, url) => {
-    if (vkMayNavigate(url)) return;
-    e.preventDefault();
-    if (/^https:\/\//i.test(url)) void shell.openExternal(url);
-  });
-  // VK's own windows (a sign-in step) stay in its session; other links open in the browser
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    try {
-      if (HOSTS.test(new URL(url).hostname)) return { action: "allow" };
-    } catch {
-      return { action: "deny" };
-    }
-    if (/^https:\/\//.test(url)) void shell.openExternal(url);
-    return { action: "deny" };
-  });
+  const children = new Set<BrowserWindow>();
+  protectVkContents(win.webContents, children);
   const exec = <T>(fn: string, arg?: unknown) => win.webContents.executeJavaScriptInIsolatedWorld(WORLD, [{ code: `(${fn})(${arg === undefined ? "" : js(arg)})` }]) as Promise<T>;
 
   const done = new Promise<{ title: string | null; items: ImportItem[] }>((resolve, reject) => {
@@ -358,6 +370,7 @@ export function readVk(target: { url: string; key: string } | null, parent: Brow
 
     win.on("closed", () => {
       clearInterval(timer);
+      for (const child of children) if (!child.isDestroyed()) child.destroy();
       current = null;
       // nothing of the sign-in stays
       void ses.clearStorageData().catch(() => {});
@@ -411,10 +424,20 @@ function bookmarklet(): string {
   return `javascript:${encodeURIComponent(code.replace(/\n\s*/g, " "))}`;
 }
 
+let bookmarkDir: string | null = null;
+function cleanupBookmark() {
+  if (!bookmarkDir) return;
+  try { rmSync(bookmarkDir, { recursive: true, force: true }); } catch { /* best effort */ }
+  bookmarkDir = null;
+}
+app.on("will-quit", cleanupBookmark);
+
 /** A page in the browser with the bookmark to drag to the bookmarks bar, and how to use it. */
 export function openVkBookmark() {
   const ru = lang() === "ru";
-  const page = join(app.getPath("temp"), "moonwave-vk.html");
+  cleanupBookmark();
+  bookmarkDir = mkdtempSync(join(app.getPath("temp"), "moonwave-vk-"));
+  const page = join(bookmarkDir, "bookmark.html");
   const steps = ru
     ? [
         "<b>Перетащите эту кнопку на панель закладок</b> (не нажимайте её здесь):",
@@ -482,7 +505,7 @@ ${onest()
   <p class="muted foot">${ru ? "Закладка только читает треки на открытой странице и ничего никуда не отправляет." : "The bookmark only reads the tracks on the page open and sends nothing anywhere."}</p>
   </div>
 </main></body></html>`;
-  writeFileSync(page, html, "utf8");
+  writeFileSync(page, html, { encoding: "utf8", mode: 0o600, flag: "wx" });
   log("main", "import: vk bookmark page opened");
   void shell.openPath(page);
 }

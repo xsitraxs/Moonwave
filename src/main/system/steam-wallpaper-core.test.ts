@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { findWallpaperIn, previewOf } from "./steam-wallpaper-core.ts";
@@ -111,4 +111,20 @@ test("an application wallpaper is refused as not-video; a broken project.json is
   } finally {
     broken.cleanup();
   }
+});
+
+
+test("symlinks to files outside a wallpaper cannot be imported", { skip: process.platform === "win32" }, async () => {
+  const { lib, deps, cleanup } = library((dir, root) => {
+    writeFileSync(join(root, "outside.mp4"), "video");
+    writeFileSync(join(root, "outside.png"), "image");
+    symlinkSync(join(root, "outside.mp4"), join(dir, "wall.mp4"));
+    symlinkSync(join(root, "outside.png"), join(dir, "preview.png"));
+    project(dir, { type: "video", file: "wall.mp4" });
+  });
+  try {
+    const dir = join(lib, "steamapps", "workshop", "content", "431960", "777000111");
+    assert.equal(previewOf(dir, "preview.png"), null);
+    assert.deepEqual(await findWallpaperIn("777000111", deps), { found: false, id: "777000111", reason: "not-video" });
+  } finally { cleanup(); }
 });

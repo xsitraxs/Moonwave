@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, statSync } from "node:fs";
+import { readFileSync, realpathSync, statSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import type { SteamWallpaper } from "@shared/types";
 
@@ -31,6 +31,17 @@ export interface SteamWallpaperDeps {
   allowImport(path: string): string;
 }
 
+/** Resolve links on both sides and return the resolved file, not a mutable symlink path. */
+function containedFile(dir: string, file: string): string | null {
+  try {
+    const root = realpathSync(dir);
+    const real = realpathSync(file);
+    return real.startsWith(root + sep) && statSync(real).isFile() ? real : null;
+  } catch {
+    return null;
+  }
+}
+
 /** The project.json preview, when it names a file inside the folder; otherwise the preview.* the folder has. Null (not a thumbnail problem to guess at) when none fits what a background can be. */
 export function previewOf(dir: string, preview: unknown): string | null {
   const candidates = typeof preview === "string" && preview.trim() ? [preview.trim(), ...PREVIEW_FALLBACKS] : PREVIEW_FALLBACKS;
@@ -39,7 +50,8 @@ export function previewOf(dir: string, preview: unknown): string | null {
     // the same guard as the video: only inside the workshop folder, an extension a background understands, and a real file
     if (!file.startsWith(dir + sep) || !PREVIEW_IMAGE.test(file)) continue;
     try {
-      if (statSync(file).isFile()) return file;
+      const real = containedFile(dir, file);
+      if (real) return real;
     } catch {
       /* not there */
     }
@@ -69,8 +81,10 @@ export async function findWallpaperIn(id: string, deps: SteamWallpaperDeps): Pro
     }
     if (type !== "video" || typeof project.file !== "string") return { found: false, id, reason: "not-video" };
     const file = resolve(dir, project.file);
-    if (!file.startsWith(dir + sep) || !/\.(mp4|webm)$/i.test(file) || !existsSync(file)) return { found: false, id, reason: "not-video" };
-    return { found: true, id, title, sizeMb: Math.round(statSync(file).size / MB), url: deps.allowImport(file), kind: "video" };
+    if (!file.startsWith(dir + sep) || !/\.(mp4|webm)$/i.test(file)) return { found: false, id, reason: "not-video" };
+    const real = containedFile(dir, file);
+    if (!real) return { found: false, id, reason: "not-video" };
+    return { found: true, id, title, sizeMb: Math.round(statSync(real).size / MB), url: deps.allowImport(real), kind: "video" };
   }
   return { found: false, id, reason: "missing" };
 }

@@ -160,3 +160,45 @@ test("a put with a wrong write token is refused with 401", async () => {
   assert.equal((await api("PUT", `/v1/backup/${id}`, { write: "1".repeat(63), raw: SEALED })).status, 401, "one character short");
   assert.equal((await api("PUT", `/v1/backup/${id}`, { write: "1".repeat(64), raw: Buffer.from("not a sealed copy") })).status, 400, "a token alone is not enough");
 });
+
+test("invalid admin tokens are rate limited across theme and moderation routes", async () => {
+  process.env.ADMIN_TOKEN = "a".repeat(32);
+  const owner = await device("rate test");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "Private", look: LOOK, css: "" } });
+  assert.equal(made.status, 201);
+  const id = made.body.id;
+  assert.equal((await api("GET", `/v1/themes/${id}`, { admin: "a".repeat(32) })).status, 200);
+  const ip = freshIp();
+  for (let i = 0; i < 10; i++) {
+    const path = i % 2 ? `/v1/themes/${id}/background` : `/v1/themes/${id}`;
+    assert.equal((await api("GET", path, { ip, admin: "wrong" })).status, 404);
+  }
+  assert.equal((await api("DELETE", `/v1/themes/${id}`, { ip, admin: "wrong" })).status, 429);
+});
+
+test("theme count limit survives concurrent creation", async () => {
+  const owner = await device("quota test");
+  // Insert existing rows directly so the daily creation rate limit does not mask the total quota.
+  const row = db.prepare("SELECT id FROM devices WHERE code = ?").get(owner.code)!;
+  const insert = db.prepare("INSERT INTO themes (id, author, name, description, look, css, created) VALUES (?, ?, ?, ?, ?, ?, ?)");
+  for (let i = 0; i < 29; i++) insert.run(`quota${String(i).padStart(5, "0")}`, row.id, "quota", "", "{}", "", Date.now());
+  const results = await Promise.all(Array.from({ length: 3 }, () => api("POST", "/v1/themes", { secret: owner.secret, body: { name: "quota", look: LOOK, css: "" } })));
+  assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409]);
+});
+
+test("theme storage quota accounts for orphaned files and concurrent uploads", async () => {
+  const { readdirSync, statSync, truncateSync, writeFileSync } = await import("node:fs");
+  const owner = await device("file quota");
+  const make = () => api("POST", "/v1/themes", { secret: owner.secret, body: { name: "quota", look: LOOK, css: "" } });
+  const first = await make();
+  const second = await make();
+  const dir = join(testDataDir, "themes");
+  const used = readdirSync(dir).reduce((sum, name) => sum + statSync(join(dir, name)).size, 0);
+  const filler = join(dir, "quota-test-orphan");
+  try {
+    writeFileSync(filler, "");
+    truncateSync(filler, 1024 * 1024 * 1024 - used - PNG.length);
+    const results = await Promise.all([first, second].map((t) => api("PUT", `/v1/themes/${t.body.id}/background`, { secret: owner.secret, raw: PNG })));
+    assert.deepEqual(results.map((r) => r.status).sort(), [204, 507]);
+  } finally { rmSync(filler, { force: true }); }
+});
