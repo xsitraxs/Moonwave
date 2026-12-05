@@ -102,11 +102,43 @@ export class Rooms {
   private rooms = new Map<string, Room>();
   /** room id → listeners told after each change */
   private listeners = new Map<string, Set<(closed: boolean) => void>>();
+  /**
+   * The two lookups a poll makes about a device — the room it is in and the rooms waiting for it — kept as indexes
+   * instead of walking every room there is (up to LIMITS.rooms of them, several hundred times a minute). They say
+   * exactly what the rooms say: `byMember` holds a device that is a member of the room it points at (a device is in
+   * one room at a time), and `byInvitee` only rooms that still hold an invitation for it — one that has run out is
+   * dropped by whichever comes first, tick() or a poll. Neither index keeps empty sets or rooms that are closed.
+   */
+  private byMember = new Map<number, Room>();
+  private byInvitee = new Map<number, Set<Room>>();
 
   private readonly now: () => number;
 
   constructor(now: () => number = Date.now) {
     this.now = now;
+  }
+
+  private memberAdded(r: Room, device: number) {
+    this.byMember.set(device, r);
+  }
+
+  /** Only if the device is still looked for in this room: joining another one has already put it there. */
+  private memberRemoved(r: Room, device: number) {
+    if (this.byMember.get(device) === r) this.byMember.delete(device);
+  }
+
+  private inviteAdded(r: Room, device: number) {
+    let set = this.byInvitee.get(device);
+    if (!set) this.byInvitee.set(device, (set = new Set()));
+    set.add(r);
+  }
+
+  /** The invitation is gone — taken up, run out, or the room closed — and a device with none is dropped whole. */
+  private inviteRemoved(r: Room, device: number) {
+    const set = this.byInvitee.get(device);
+    if (!set) return;
+    set.delete(r);
+    if (!set.size) this.byInvitee.delete(device);
   }
 
   get(id: string): Room | undefined {
@@ -115,17 +147,29 @@ export class Rooms {
 
   /** The room this device is in, if any. */
   roomOf(device: number): Room | undefined {
-    for (const r of this.rooms.values()) if (r.members.some((m) => m.id === device)) return r;
-    return undefined;
+    return this.byMember.get(device);
   }
 
   /** Invitations waiting for this device (rooms it isn't in yet). */
   invitesFor(device: number): { room: string; by: string; at: number; host: string; track: RoomTrack | null; members: number }[] {
+    const waiting = this.byInvitee.get(device);
+    if (!waiting) return [];
     const now = this.now();
     const out = [];
-    for (const r of this.rooms.values()) {
+    for (const r of [...waiting]) {
       const inv = r.invited.get(device);
-      if (!inv || inv.until <= now || r.members.some((m) => m.id === device)) continue;
+      if (!inv) {
+        // the room no longer holds an invitation for this device: the index follows suit
+        this.inviteRemoved(r, device);
+        continue;
+      }
+      if (inv.until <= now) {
+        // run out since the last tick(): forgotten here so a poll doesn't carry an invitation nobody can use
+        r.invited.delete(device);
+        this.inviteRemoved(r, device);
+        continue;
+      }
+      if (this.byMember.get(device) === r || r.members.some((m) => m.id === device)) continue;
       out.push({ room: r.id, by: inv.by, at: inv.at, host: this.hostOf(r).code, track: r.track, members: r.members.length });
     }
     return out;
@@ -148,6 +192,10 @@ export class Rooms {
 
   private close(r: Room) {
     this.rooms.delete(r.id);
+    // the room is gone, so no device may be looked for in it any more — and nothing of it is kept alive by an index
+    for (const m of r.members) this.memberRemoved(r, m.id);
+    for (const device of [...r.invited.keys()]) this.inviteRemoved(r, device);
+    r.invited.clear();
     for (const fn of this.listeners.get(r.id) ?? []) fn(true);
     this.listeners.delete(r.id);
   }
@@ -201,6 +249,7 @@ export class Rooms {
       history: opts.track ? [{ track: opts.track, at: now }] : [],
     };
     this.rooms.set(r.id, r);
+    this.memberAdded(r, host.id);
     return r;
   }
 
@@ -209,7 +258,11 @@ export class Rooms {
     this.onlyHost(r, device);
     const now = this.now();
     const by = this.hostOf(r).code;
-    for (const f of friends) if (!r.members.some((m) => m.id === f.id)) r.invited.set(f.id, { by, at: now, until: now + LIMITS.inviteMs });
+    for (const f of friends) {
+      if (r.members.some((m) => m.id === f.id)) continue;
+      r.invited.set(f.id, { by, at: now, until: now + LIMITS.inviteMs });
+      this.inviteAdded(r, f.id);
+    }
     this.changed(r);
   }
 
@@ -224,6 +277,9 @@ export class Rooms {
     const now = this.now();
     r.members.push({ ...who, joined: now, streams: 0, gone: now });
     r.invited.delete(who.id);
+    // the invitation is taken up: this device is a member of this room now, and of no other
+    this.inviteRemoved(r, who.id);
+    this.memberAdded(r, who.id);
     this.changed(r);
     return r;
   }
@@ -234,6 +290,7 @@ export class Rooms {
     if (!r || !m) return;
     r.members = r.members.filter((x) => x.id !== device);
     r.suggestions = r.suggestions.filter((s) => s.by !== m.code);
+    this.memberRemoved(r, device);
     if (!r.members.length) return this.close(r);
     if (r.host === device) this.handOn(r);
     this.changed(r);
@@ -503,7 +560,11 @@ export class Rooms {
         this.advance(r);
         moved = true;
       }
-      for (const [dev, inv] of r.invited) if (inv.until <= now) r.invited.delete(dev);
+      for (const [dev, inv] of r.invited) {
+        if (inv.until > now) continue;
+        r.invited.delete(dev);
+        this.inviteRemoved(r, dev);
+      }
       const host = this.hostOf(r);
       if (host && !host.streams && now - host.gone > LIMITS.hostGoneMs && r.members.some((m) => m.id !== host.id && m.streams)) {
         this.handOn(r);
@@ -512,12 +573,14 @@ export class Rooms {
       const stale = r.members.filter((m) => !m.streams && now - m.gone > LIMITS.memberGoneMs);
       if (stale.length) {
         if (stale.length === r.members.length) {
+          // close() takes everyone out of the indexes, members and invitees alike
           this.close(r);
           continue;
         }
         for (const m of stale) {
           r.members = r.members.filter((x) => x.id !== m.id);
           r.suggestions = r.suggestions.filter((s) => s.by !== m.code);
+          this.memberRemoved(r, m.id);
         }
         if (!r.members.some((m) => m.id === r.host)) this.handOn(r);
         moved = true;

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { LIMITS, Rooms, type RoomTrack } from "../src/rooms.ts";
+import { LIMITS, Rooms, type Room, type RoomTrack } from "../src/rooms.ts";
 
 /** A room service on a clock the test moves by hand. */
 function setup() {
@@ -17,6 +17,7 @@ const people = {
   ann: { id: 1, code: "SKY-AAAAA", name: "Ann" },
   bob: { id: 2, code: "SKY-BBBBB", name: "Bob" },
   cat: { id: 3, code: "SKY-CCCCC", name: "Cat" },
+  dee: { id: 4, code: "SKY-DDDDD", name: "Dee" },
 };
 const track = (id: number, seconds = 100): RoomTrack => ({ id, title: `t${id}`, artist: "a", artworkUrl: null, permalinkUrl: `https://soundcloud.com/a/t${id}`, durationMs: seconds * 1000 });
 
@@ -289,4 +290,208 @@ test("a playlist taken when the room has stopped starts at once", () => {
   rooms.decide(id, 1, rooms.get(id)!.suggestions[0]!.uid, true);
   assert.equal(rooms.get(id)!.track?.id, 60);
   assert.equal(rooms.get(id)!.playing, true);
+});
+
+// ---- what the two lookups a poll makes ----------------------------------------------------------------------------
+
+/**
+ * `roomOf` and `invitesFor` are answered from indexes kept as the rooms change, not by walking every room there is,
+ * so every change to who is where has to leave them saying exactly what the rooms themselves say. What the service
+ * keeps to itself is looked at directly here: the rooms, and the two indexes over them.
+ */
+type Inside = { rooms: Map<string, Room>; byMember: Map<number, Room>; byInvitee: Map<number, Set<Room>> };
+
+/**
+ * The indexes checked both ways against the rooms. An entry left behind shows in no answer — the lookups skip what the
+ * rooms don't say — so it costs memory and nothing else, and has to be looked for here.
+ */
+function indexesKept(rooms: Rooms, step: string) {
+  const inside = rooms as unknown as Inside;
+  for (const r of inside.rooms.values()) {
+    for (const m of r.members) assert.equal(inside.byMember.get(m.id), r, `${step}: ${m.code} is in ${r.id}`);
+    for (const dev of r.invited.keys()) assert.ok(inside.byInvitee.get(dev)?.has(r), `${step}: ${dev} is invited to ${r.id}`);
+  }
+  for (const [dev, r] of inside.byMember) assert.ok(inside.rooms.has(r.id) && r.members.some((m) => m.id === dev), `${step}: ${dev} kept in a room it is not in`);
+  for (const [dev, set] of inside.byInvitee) {
+    assert.ok(set.size, `${step}: an empty set of invitations kept for ${dev}`);
+    for (const r of set) assert.ok(inside.rooms.has(r.id) && r.invited.has(dev), `${step}: ${dev} kept as invited to ${r.id}`);
+  }
+}
+
+test("creating a room puts its host in it, and in no other", () => {
+  const { rooms } = setup();
+  assert.equal(rooms.roomOf(1), undefined);
+  assert.deepEqual(rooms.invitesFor(1), []);
+  const r = rooms.create(people.ann, { startTogether: false });
+  assert.equal(rooms.roomOf(1), r);
+  // nobody else is anywhere, and Ann is waiting for nothing
+  assert.equal(rooms.roomOf(2), undefined);
+  assert.deepEqual(rooms.invitesFor(2), []);
+  // the same host again: the first room closes with nobody left in it, and the lookups follow
+  const next = rooms.create(people.ann, { startTogether: false, track: track(4) });
+  assert.equal(rooms.roomOf(1), next);
+  assert.equal(rooms.get(r.id), undefined);
+  assert.deepEqual(rooms.invitesFor(1), []);
+  indexesKept(rooms, "created");
+});
+
+test("invitations from two rooms both show, until they are taken up", () => {
+  const { rooms, now } = setup();
+  const first = rooms.create(people.ann, { startTogether: false });
+  const second = rooms.create(people.cat, { startTogether: false, track: track(7) });
+  rooms.invite(first.id, 1, [people.bob]);
+  rooms.invite(second.id, 3, [people.bob]);
+  const invites = rooms.invitesFor(2);
+  assert.deepEqual(
+    invites.map((i) => i.room),
+    [first.id, second.id],
+  );
+  assert.deepEqual(invites[0], { room: first.id, by: "SKY-AAAAA", at: now(), host: "SKY-AAAAA", track: null, members: 1 });
+  assert.equal(invites[1]!.host, "SKY-CCCCC");
+  assert.equal(invites[1]!.track!.id, 7);
+  // waiting for a room is not being in it
+  assert.equal(rooms.roomOf(2), undefined);
+  // joining the second takes Bob out of the first — one room at a time — and off its list of people
+  rooms.join(second.id, people.bob);
+  assert.equal(rooms.roomOf(2), second);
+  assert.deepEqual(rooms.view(second).members.map((m) => m.code), ["SKY-CCCCC", "SKY-BBBBB"]);
+  assert.equal(second.invited.has(2), false);
+  assert.equal(first.invited.has(2), true, "the other invitation is still waiting");
+  assert.deepEqual(rooms.invitesFor(2).map((i) => i.room), [first.id]);
+  // and joining the first leaves the second, with nothing left to wait for
+  rooms.join(first.id, people.bob);
+  assert.equal(rooms.roomOf(2), first);
+  assert.deepEqual(rooms.invitesFor(2), []);
+  assert.deepEqual(rooms.view(second).members.map((m) => m.code), ["SKY-CCCCC"]);
+  assert.deepEqual(rooms.view(first).members.map((m) => m.code), ["SKY-AAAAA", "SKY-BBBBB"]);
+  indexesKept(rooms, "joined one of two");
+});
+
+test("leaving is seen at once, and the room may invite the same device back", () => {
+  const { rooms, id } = room();
+  assert.equal(rooms.roomOf(2), rooms.get(id));
+  rooms.leave(id, 2);
+  assert.equal(rooms.roomOf(2), undefined);
+  rooms.invite(id, 1, [people.bob]);
+  assert.deepEqual(rooms.invitesFor(2).map((i) => i.room), [id]);
+  assert.equal(rooms.roomOf(2), undefined, "an invitation is not membership");
+  rooms.join(id, people.bob);
+  assert.equal(rooms.roomOf(2), rooms.get(id));
+  assert.deepEqual(rooms.invitesFor(2), []);
+  indexesKept(rooms, "left and joined again");
+});
+
+test("a poll forgets an invitation that ran out, even before tick() comes round", () => {
+  let now = 1_000_000;
+  const rooms = new Rooms(() => now);
+  const r = rooms.create(people.ann, { startTogether: false });
+  rooms.invite(r.id, 1, [people.bob, people.dee]);
+  assert.deepEqual(rooms.invitesFor(2).map((i) => i.room), [r.id]);
+  // the clock moves on its own here: no tick to tidy up first
+  now += LIMITS.inviteMs - 1;
+  assert.equal(rooms.invitesFor(2).length, 1, "waiting until the moment it runs out");
+  now += 1;
+  assert.deepEqual(rooms.invitesFor(2), []);
+  assert.equal(r.invited.has(2), false, "the room forgot it too");
+  assert.equal(r.invited.has(4), true, "and left Dee's alone");
+  assert.throws(() => rooms.join(r.id, people.bob), /invitation/);
+  // looking again answers the same, and someone never invited sees nothing
+  assert.deepEqual(rooms.invitesFor(2), []);
+  assert.deepEqual(rooms.invitesFor(3), []);
+  indexesKept(rooms, "run out");
+});
+
+test("tick() clears invitations that ran out, and they may be sent again", () => {
+  const { rooms, later } = setup();
+  const r = rooms.create(people.ann, { startTogether: false });
+  rooms.connected(r.id, 1); // a host with no stream of its own would hand the room on, and then lose it
+  rooms.invite(r.id, 1, [people.bob]);
+  assert.deepEqual(rooms.invitesFor(2).map((i) => i.room), [r.id]);
+  later(LIMITS.inviteMs + 1);
+  // checked before a poll gets the chance to tidy up after the tick itself
+  indexesKept(rooms, "run out and cleared by tick");
+  assert.deepEqual(rooms.invitesFor(2), []);
+  assert.equal(r.invited.size, 0);
+  // a fresh invitation shows at once
+  rooms.invite(r.id, 1, [people.bob]);
+  assert.deepEqual(rooms.invitesFor(2).map((i) => i.room), [r.id]);
+  indexesKept(rooms, "invited again");
+});
+
+test("a member gone for long is out of the room and out of the lookups", () => {
+  const { rooms, later, id } = room();
+  assert.equal(rooms.roomOf(3), rooms.get(id));
+  rooms.disconnected(id, 3);
+  later(LIMITS.memberGoneMs + 1);
+  assert.deepEqual(rooms.view(rooms.get(id)!).members.map((m) => m.code), ["SKY-AAAAA", "SKY-BBBBB"]);
+  assert.equal(rooms.roomOf(3), undefined);
+  // the two who are still connected stayed where they were
+  assert.equal(rooms.roomOf(1), rooms.get(id));
+  assert.equal(rooms.roomOf(2), rooms.get(id));
+  // and Cat is someone who may be invited again
+  rooms.invite(id, 1, [people.cat]);
+  assert.deepEqual(rooms.invitesFor(3).map((i) => i.room), [id]);
+  assert.equal(rooms.roomOf(3), undefined);
+  indexesKept(rooms, "dropped and invited back");
+});
+
+test("a room that closes takes its members and its invitations with it", () => {
+  const { rooms, later, id } = room();
+  rooms.invite(id, 1, [people.dee]); // invited, and never joins
+  assert.deepEqual(rooms.invitesFor(4).map((i) => i.room), [id]);
+  for (const d of [1, 2, 3]) rooms.disconnected(id, d);
+  later(LIMITS.memberGoneMs + 1);
+  assert.equal(rooms.get(id), undefined);
+  for (const d of [1, 2, 3]) assert.equal(rooms.roomOf(d), undefined);
+  for (const d of [1, 2, 3, 4]) assert.deepEqual(rooms.invitesFor(d), []);
+  // everyone is free to start something new, and nobody is left in the closed one
+  const next = rooms.create(people.bob, { startTogether: false });
+  assert.equal(rooms.roomOf(2), next);
+  assert.equal(rooms.roomOf(1), undefined);
+  assert.deepEqual(rooms.invitesFor(1), []);
+  indexesKept(rooms, "closed");
+});
+
+test("a crowd joining and leaving: the lookups keep saying what the rooms do", () => {
+  const { rooms, later, now } = setup();
+  const crowd = Array.from({ length: 24 }, (_, i) => ({ id: 100 + i, code: `SKY-C${i}`, name: `c${i}` }));
+  const hosts = crowd.slice(0, 4);
+  const ids = hosts.map((h, i) => rooms.create(h, { startTogether: false, track: track(500 + i) }).id);
+  for (const [i, id] of ids.entries()) rooms.connected(id, hosts[i]!.id);
+
+  /** the slow way round: what walking every room would say, which is what the indexes have to agree with */
+  const inRoom = (device: number) => ids.map((id) => rooms.get(id)).find((r) => r?.members.some((m) => m.id === device));
+  const waiting = (device: number) =>
+    ids
+      .map((id) => rooms.get(id))
+      .filter((r) => r && r.invited.get(device) && r.invited.get(device)!.until > now() && !r.members.some((m) => m.id === device))
+      .map((r) => r!.id)
+      .sort();
+  const same = (step: string) => {
+    indexesKept(rooms, step);
+    for (const p of crowd) {
+      assert.equal(rooms.roomOf(p.id), inRoom(p.id), `${step}: the room ${p.code} is in`);
+      assert.deepEqual(
+        rooms.invitesFor(p.id).map((i) => i.room).sort(),
+        waiting(p.id),
+        `${step}: what ${p.code} is waiting for`,
+      );
+    }
+  };
+
+  // everyone is invited to every room, then joins each one that has a place — which leaves the one before it
+  for (const [i, id] of ids.entries()) rooms.invite(id, hosts[i]!.id, crowd.slice(4));
+  same("invited");
+  for (const p of crowd.slice(4)) for (const id of ids) if (rooms.get(id)!.invited.has(p.id) && rooms.get(id)!.members.length < LIMITS.members) rooms.join(id, p);
+  same("joined");
+  // some leave, some lose their connection and are dropped a while later, the hosts last
+  for (const p of crowd.slice(4, 10)) if (rooms.roomOf(p.id)) rooms.leave(rooms.roomOf(p.id)!.id, p.id);
+  same("left");
+  for (const p of crowd.slice(10, 16)) if (rooms.roomOf(p.id)) rooms.disconnected(rooms.roomOf(p.id)!.id, p.id);
+  later(LIMITS.memberGoneMs + 1);
+  same("gone");
+  for (const [i, id] of ids.entries()) rooms.disconnected(id, hosts[i]!.id);
+  later(LIMITS.memberGoneMs + 1);
+  same("closed");
+  for (const id of ids) assert.equal(rooms.get(id), undefined);
 });
