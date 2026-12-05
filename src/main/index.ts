@@ -79,8 +79,15 @@ const data: MusicProvider = withLocalLikes(withLocalTracks(DEMO ? new DemoProvid
 const signedIn = () => DEMO || !!auth.token();
 /** full tracks for any number of ids, in their order (the provider takes 200 at a time) */
 async function tracksOf(ids: number[]): Promise<Track[]> {
+  const chunks: number[][] = [];
+  for (let i = 0; i < ids.length; i += 200) chunks.push(ids.slice(i, i + 200));
+  // four batches in flight (the provider's tracksById asks for 50 ids per request and ScHttp keeps 4 requests going),
+  // instead of a round trip for each batch; the chunks come back in the given order
   const out: Track[] = [];
-  for (let i = 0; i < ids.length; i += 200) out.push(...(await data.getTracks(ids.slice(i, i + 200))));
+  for (let i = 0; i < chunks.length; i += 4) {
+    const part = await Promise.all(chunks.slice(i, i + 4).map((chunk) => data.getTracks(chunk)));
+    for (const tracks of part) out.push(...tracks);
+  }
   return out;
 }
 const status = async (): Promise<AuthStatus> => (DEMO ? { mode: "session", user: await data.getMe() } : authStatus());

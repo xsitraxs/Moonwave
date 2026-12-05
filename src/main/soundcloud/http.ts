@@ -3,6 +3,7 @@ import { log } from "../system/log";
 import { reportNetTrouble } from "../system/net-trouble";
 import { ScError } from "./errors";
 import { API_HOST, API_V2, chromeUserAgent, scSession } from "./session";
+import { LruCache, survivesListWrite } from "./cache-policy";
 
 type Params = Record<string, string | number | boolean | null | undefined>;
 
@@ -26,9 +27,12 @@ const redactSecrets = (s: string) => s.replace(/[A-Za-z0-9_-]{20,}/g, "…").sli
  * The only way to api-v2. Gentle with SoundCloud: at most 4 requests at a time, identical GETs share one request and
  * a short cache, a 429 pauses every request for as long as the server asks (or with growing waits), a rejected
  * client_id is looked up again once. Every failure becomes an ScError with a code the UI understands.
+ *
+ * The cache is a true LRU (a hit moves its entry to the end, the oldest one goes when a new one arrives), and a write
+ * only drops the lists a ♥ / follow / playlist edit can change — the track metadata they keep is still good.
  */
 export class ScHttp {
-  private cache = new Map<string, { at: number; ttl: number; data: unknown }>();
+  private cache = new LruCache<{ at: number; ttl: number; data: unknown }>(CACHE_LIMIT);
   private inflight = new Map<string, Promise<unknown>>();
   private pausedUntil = 0;
   private active = 0;
@@ -41,8 +45,14 @@ export class ScHttp {
     private readonly renew?: () => Promise<boolean>,
   ) {}
 
+  /** Everything goes: a new session, or a list that must be read from SoundCloud again whatever it says. */
   clearCache() {
     this.cache.clear();
+  }
+
+  /** A write (♥, follow, playlist edit) changed lists and profiles: keep the track metadata, drop the rest (cache-policy.ts). */
+  clearListCache() {
+    this.cache.retain(survivesListWrite);
   }
 
   /** `pathOrUrl` is an api-v2 path or a full api-v2 URL (next_href, transcoding URLs); nothing else is fetched. */
@@ -59,25 +69,27 @@ export class ScHttp {
 
     const key = `${method} ${token ? "1" : "0"} ${url.href}`;
     if (method === "GET") {
+      // a hit counts as the most recently used entry (LruCache.get), so the next eviction takes the least used one
       const hit = this.cache.get(key);
-      if (hit && Date.now() - hit.at < hit.ttl) return hit.data as T;
+      if (hit) {
+        if (Date.now() - hit.at < hit.ttl) return hit.data as T;
+        this.cache.delete(key);
+      }
       const running = this.inflight.get(key);
       if (running) return running as Promise<T>;
     }
 
     const run = this.slot(() => this.send<T>(url, method, token, opts.body)).then((data) => {
-      if (method === "GET" && opts.ttl) {
-        if (this.cache.size > CACHE_LIMIT) this.cache.delete(this.cache.keys().next().value!);
-        this.cache.set(key, { at: Date.now(), ttl: opts.ttl, data });
-      }
+      // LruCache.set makes room first: the cache never holds more than CACHE_LIMIT entries
+      if (method === "GET" && opts.ttl) this.cache.set(key, { at: Date.now(), ttl: opts.ttl, data });
       return data;
     });
     if (method === "GET") {
       this.inflight.set(key, run);
       void run.catch(() => undefined).finally(() => this.inflight.delete(key));
     } else {
-      // a write changes what lists show
-      this.cache.clear();
+      // a write changes what lists show — the track metadata it cannot change stays cached
+      this.clearListCache();
     }
     return run;
   }
