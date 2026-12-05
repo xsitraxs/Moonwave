@@ -144,9 +144,9 @@ function SearchBox() {
       </div>
       {showPanel && (
         <div className="s-search-panel s-pop s-glass" role="group" aria-label={t.search}>
-          <div className="mx-2 mb-1.5 mt-0.5 flex items-center gap-1.5 rounded-[var(--r2)] bg-white/[0.04] px-2.5 py-1.5 text-[11.5px] text-muted">
-            <Icon name="link" size={12} className="shrink-0 text-[var(--accent)]" />
-            <span className="min-w-0 truncate">{t.searchLinkHint}</span>
+          <div className="mx-2 mb-1.5 mt-0.5 flex items-start gap-1.5 rounded-[var(--r2)] bg-white/[0.04] px-2.5 py-1.5 text-[11.5px] leading-snug text-muted">
+            <Icon name="link" size={12} className="mt-0.5 shrink-0 text-[var(--accent)]" />
+            <span className="min-w-0">{t.searchLinkHint}</span>
           </div>
           {history.length > 0 && (
             <>

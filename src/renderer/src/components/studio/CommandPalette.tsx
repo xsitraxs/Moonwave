@@ -97,6 +97,14 @@ export default function CommandPalette() {
         run: () => void setMiniPlayer(true),
       },
       {
+        id: "act-help",
+        label: t.helpCenterTitle,
+        keywords: "help features guide onboarding справка возможности обучение",
+        icon: "sparkle",
+        shortcut: "?",
+        run: () => useUi.getState().setHotkeysOpen(true, "features"),
+      },
+      {
         id: "act-hotkeys",
         label: t.hotkeysTitle,
         keywords: "hotkeys shortcuts клавиши help справка",

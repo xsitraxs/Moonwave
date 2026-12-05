@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
+import { createPortal } from "react-dom";
 import type { SteamWallpaper } from "@shared/types";
 import { useT } from "@/i18n";
 import { call } from "@/lib/sky";
@@ -86,9 +87,9 @@ export default function SteamImport({ onClose }: { onClose: () => void }) {
     }
   };
 
-  return (
-    <div className="fixed inset-0 z-[80] grid place-items-center bg-black/50" onPointerDown={(e) => progress === null && !box.current?.contains(e.target as Node) && onClose()}>
-      <div ref={box} role="dialog" aria-label={t.steamImport} className="s-pop w-[30rem] max-w-[92vw] rounded-[var(--r,10px)] p-5 shadow-[0_18px_50px_rgba(0,0,0,0.5)]" data-keys-own>
+  return createPortal(
+    <div className="fixed inset-0 z-[80] grid place-items-center bg-black/55 p-6 backdrop-blur-sm" onPointerDown={(e) => progress === null && !box.current?.contains(e.target as Node) && onClose()}>
+      <div ref={box} role="dialog" aria-modal="true" aria-label={t.steamImport} className="s-pop !static w-[33rem] max-w-[92vw] rounded-[var(--r,10px)] p-5 shadow-[0_18px_50px_rgba(0,0,0,0.5)]" data-keys-own>
         <h2 className="text-[15px] font-semibold text-text">{t.steamImport}</h2>
         <p className="mt-1 text-sm leading-relaxed text-muted">{t.steamImportHint}</p>
         <form onSubmit={(e) => void find(e)} className="mt-3 flex gap-2">
@@ -173,6 +174,7 @@ export default function SteamImport({ onClose }: { onClose: () => void }) {
           </div>
         )}
       </div>
-    </div>
+    </div>,
+    document.body,
   );
 }

@@ -106,8 +106,12 @@ export default function AppearancePopover() {
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0, transition: enterFast() }}
           exit={{ opacity: 0, y: 4, transition: exit() }}
-          className="s-pop s-glass w-[312px]"
-          style={where === "side" ? { left: collapsed ? 76 : 240, bottom: 100 } : { right: 14, bottom: 58 }}
+          className="s-pop s-glass w-[356px] max-w-[calc(100vw-24px)] overflow-y-auto"
+          style={
+            where === "side"
+              ? { left: collapsed ? 76 : 240, bottom: 100, maxHeight: "calc(100vh - 158px)" }
+              : { right: 14, bottom: 58, maxHeight: "calc(100vh - 116px)" }
+          }
           data-keys-own
         >
           <div className="mx-2 mb-2.5 mt-1 flex items-center">
@@ -117,7 +121,7 @@ export default function AppearancePopover() {
           <div className="s-lbl mx-2 mb-1.5">{t.background}</div>
           <div className="s-seg mx-2 mb-1">
             {kinds.map(([k, label]) => (
-              <button key={k} type="button" className={`flex-1 ${look.bg === k ? "on" : ""}`} onClick={() => (k === "file" && !look.bgFile ? void pick() : set({ bg: k }))}>
+              <button key={k} type="button" className={`flex-1 whitespace-nowrap ${look.bg === k ? "on" : ""}`} onClick={() => set({ bg: k })}>
                 {label}
               </button>
             ))}

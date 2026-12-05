@@ -171,7 +171,7 @@ export default function HotkeysModal() {
             initial={{ opacity: 0, y: 6, scale: 0.98 }}
             animate={{ opacity: 1, y: 0, scale: 1, transition: enterFast() }}
             exit={{ opacity: 0, y: 6, scale: 0.98, transition: exit() }}
-            className="s-pop s-glass max-h-[90vh] w-[460px] max-w-[92vw] overflow-y-auto p-4"
+            className="s-pop s-glass !static max-h-[90vh] w-[500px] max-w-[92vw] overflow-y-auto p-4"
             onClick={(e) => e.stopPropagation()}
             data-keys-own
           >
@@ -212,13 +212,13 @@ export default function HotkeysModal() {
 
             {tab === "features" ? (
               <div>
-                <p className="mb-2.5 text-[12.5px] text-muted">{t.helpFeaturesIntro}</p>
-                <ul className="space-y-1.5">
+                <p className="mb-2 text-[12.5px] text-muted">{t.helpFeaturesIntro}</p>
+                <ul className="space-y-1">
                   {features.map((f) => (
                     <li
                       key={f.id}
                       data-feature-card={f.id}
-                      className="flex items-center gap-3 rounded-[var(--r2)] border border-[var(--s-line)] bg-white/[0.03] px-3 py-2"
+                      className="flex items-center gap-3 rounded-[var(--r2)] border border-[var(--s-line)] bg-white/[0.03] px-3 py-1.5"
                     >
                       <span className="grid h-8 w-8 shrink-0 place-items-center rounded-[var(--r2)] bg-white/[0.06] text-[var(--accent)]">
                         <Icon name={f.icon} size={16} />
@@ -237,7 +237,7 @@ export default function HotkeysModal() {
                     </li>
                   ))}
                 </ul>
-                <div className="mt-3 flex items-center justify-end border-t border-[var(--s-line)] pt-2.5">
+                <div className="mt-2.5 flex items-center justify-end border-t border-[var(--s-line)] pt-2">
                   <button
                     type="button"
                     onClick={() => runAction(() => useSettings.getState().setPref("onboardingDone", false))}

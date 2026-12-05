@@ -29,6 +29,7 @@ const hotkeysModal = read("components/studio/HotkeysModal.tsx");
 const onboarding = read("components/Onboarding.tsx");
 const commandPalette = read("components/studio/CommandPalette.tsx");
 const shellCss = read("styles/studio-shell.css");
+const steamImport = read("components/settings/SteamImport.tsx");
 const ru = read("i18n/ru.ts");
 const en = read("i18n/en.ts");
 
@@ -36,7 +37,7 @@ test("Navigation & entry points: Import playlists in sidebar, clear Appearance f
   assert.match(nav, /"import"/, "Section type includes 'import'");
   assert.match(sidebar, /<Nav section="import" route=\{\{ name: "import" \}\} icon="copy">\s*\{t\.importPlaylistsNav\}/);
   assert.match(sidebar, /data-appearance-toggle[\s\S]*?<span className="lbl truncate">\{t\.appearanceQuick\}<\/span>/);
-  assert.match(titleBar, /\{t\.searchLinkHint\}/);
+  assert.match(titleBar, /<span className="min-w-0">\{t\.searchLinkHint\}<\/span>/);
   assert.match(titleBar, /data-command-palette-trigger/);
   assert.match(titleBar, /onClick=\{\(\) => setCommandPaletteOpen\(true\)\}/);
   assert.match(en, /searchEverywhere: ".*paste a SoundCloud link"/);
@@ -48,6 +49,10 @@ test("AppearancePopover: contextual Steam Workshop link inside file picker block
   assert.match(appearancePopover, /setViewValue\(JSON\.stringify\(\{ name: "settings" \}\), "settings:steam", true\)/);
   assert.match(appearancePopover, /openTarget\(\(\) => open\("workshop", \{ name: "workshop" \}\)\)/);
   assert.match(appearancePopover, /if \(useUi\.getState\(\)\.fullOpen\) closeFull\(\)/);
+  assert.match(appearancePopover, /maxHeight: "calc\(100vh - 158px\)"/);
+  assert.match(appearancePopover, /onClick=\{\(\) => set\(\{ bg: k \}\)\}/);
+  assert.match(steamImport, /createPortal\(/);
+  assert.match(steamImport, /s-pop !static/);
   assert.match(appearanceSettings, /getViewValue\(SETTINGS_ROUTE, "settings:steam"\)/);
   assert.match(appearanceSettings, /setSteam\(true\)/);
 });
@@ -61,6 +66,8 @@ test("PlayerBar & NowPlaying: disabled buttons keep keyboard focus & opaque tool
   assert.match(sleepTimer, /t\.tipSleepEndOfTrack : left \? t\.tipSleepIn\(left\) : t\.tipSleepTimer/);
   assert.match(playerBar, /t\.eqOpenSettings/);
   assert.match(playerBar, /eqEnabled && \(/);
+  assert.match(playerBar, /icon="pip"[\s\S]*?tipAlign="end"/);
+  assert.match(playerBar, /expanded !== undefined \? undefined/);
   assert.match(en, /tryAnother: "Original is restricted \(DRM\/preview\)/);
   assert.match(ru, /tryAnother: "Оригинал ограничен \(DRM\/превью\)/);
 });
@@ -71,9 +78,13 @@ test("Disambiguating similar sections & clear onboarding for Listen together", (
   assert.match(dj, /<ScreenTitle>\{t\.dj\}<\/ScreenTitle>\s*<p[^>]*>\{t\.djTagline\}<\/p>/);
   assert.match(library, /<ScreenTitle>\{t\.stations\.toLowerCase\(\)\}<\/ScreenTitle>\s*<p[^>]*>\{t\.stationsHint\}<\/p>/);
   assert.match(workshop, /<p[^>]*>\{t\.workshopHint\}<\/p>/);
+  assert.match(workshop, /p\?\.themes \?\? \[\]/);
   assert.match(roomSheet, /t\.roomIntroTitle/);
   assert.match(roomSheet, /t\.roomStep1[\s\S]*?t\.roomStep2[\s\S]*?t\.roomStep3/);
   assert.match(roomSheet, /t\.roomSetupButton/);
+  assert.match(roomSheet, /\{profile && \(\s*<div className="flex items-center justify-end/);
+  assert.match(roomSheet, /window\.addEventListener\("keydown", onKey, true\)/);
+  assert.match(roomSheet, /aria-modal="true"/);
 });
 
 test("Contextual lyrics sync links: plain and empty lyrics expose Auto-sync Settings & TapSync prefill", () => {
@@ -98,6 +109,7 @@ test("Help center (?) has Features and Shortcuts tabs, multi-element focus trap,
   assert.match(onboarding, /if \(done !== wasDone\)/);
   assert.match(onboarding, /setStep\(0\)/);
   assert.match(commandPalette, /aria-label=\{t\.hkCommandPalette\}/);
+  assert.match(commandPalette, /setHotkeysOpen\(true, "features"\)/);
   assert.match(commandPalette, /setHotkeysOpen\(true, "hotkeys"\)/);
   assert.match(settings, /tab: "app" as Tab, tabLabel: t\.settingsApp, label: t\.language/);
 });

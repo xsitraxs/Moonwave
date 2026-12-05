@@ -31,17 +31,47 @@ export default function RoomSheet() {
   const [busy, setBusy] = useState(false);
   const ref = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    if (!open) return;
-    const onKey = (e: KeyboardEvent) => e.key === "Escape" && close();
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [open]);
-
   const shut = () => {
     setPicked([]);
     close();
   };
+
+  useEffect(() => {
+    if (!open) return;
+    const dialogEl = ref.current;
+    const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dialogEl?.querySelector<HTMLButtonElement>("button:not(:disabled)")?.focus();
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        e.preventDefault();
+        e.stopImmediatePropagation();
+        setPicked([]);
+        close();
+      } else if (e.key === "Tab") {
+        const focusables = Array.from(
+          dialogEl?.querySelectorAll<HTMLElement>(
+            'button:not(:disabled), [href], input:not(:disabled), [tabindex]:not([tabindex="-1"])',
+          ) ?? [],
+        );
+        if (!focusables.length) return;
+        e.preventDefault();
+        const cur = document.activeElement as HTMLElement | null;
+        const idx = cur ? focusables.indexOf(cur) : -1;
+        const next = e.shiftKey
+          ? focusables[(idx <= 0 ? focusables.length : idx) - 1]
+          : focusables[(idx + 1) % focusables.length];
+        next?.focus();
+      }
+    };
+    window.addEventListener("keydown", onKey, true);
+    return () => {
+      window.removeEventListener("keydown", onKey, true);
+      const cur = document.activeElement;
+      if (previous?.isConnected && (!cur || cur === document.body || dialogEl?.contains(cur))) {
+        previous.focus();
+      }
+    };
+  }, [open]);
   const inRoom = new Set(current?.members.map((m) => m.code) ?? []);
 
   const start = async () => {
@@ -67,13 +97,13 @@ export default function RoomSheet() {
     <AnimatePresence>
       {open && (
         <motion.div
-          className="fixed inset-0 z-[70] grid place-items-center bg-black/40"
+          className="fixed inset-0 z-[70] grid place-items-center bg-black/55 backdrop-blur-sm"
           initial={{ opacity: 0 }}
           animate={{ opacity: 1, transition: enter() }}
           exit={{ opacity: 0, transition: exit() }}
           onPointerDown={(e) => !ref.current?.contains(e.target as Node) && shut()}
         >
-          <div ref={ref} role="dialog" aria-label={t.listenTogether} className="float-card paper-fill sketch sketch-thin flex w-[24rem] max-w-[90vw] flex-col rounded-md py-2 shadow-[0_24px_60px_rgba(0,0,0,0.5)]">
+          <div ref={ref} role="dialog" aria-modal="true" aria-label={t.listenTogether} data-keys-own className="float-card paper-fill sketch sketch-thin flex w-[24rem] max-w-[90vw] flex-col rounded-md py-2 shadow-[0_24px_60px_rgba(0,0,0,0.5)]">
             <div className="px-4 pb-1 pt-1 font-type text-xs uppercase tracking-wider text-muted">{current ? t.roomInviteMore : t.listenTogether}</div>
             {!current && <p className="px-4 pb-2 text-[12.5px] leading-snug text-muted">{t.listenTogetherHint}</p>}
             {!profile ? (
@@ -147,20 +177,22 @@ export default function RoomSheet() {
                 <Toggle on={together} onChange={setTogether} label={t.startTogether} />
               </div>
             )}
-            <div className="flex items-center justify-end gap-2 px-3 pb-1 pt-3">
-              <button type="button" onClick={shut} className="rounded-md px-3 py-1.5 text-sm text-muted hover:text-text">
-                {t.cancel}
-              </button>
-              <button
-                type="button"
-                disabled={!profile || busy || (!!current && !picked.length)}
-                onClick={() => void start()}
-                className="marker-fill sketch sketch-thin flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-semibold disabled:opacity-50"
-              >
-                <Icon name="users" size={15} />
-                {current ? t.roomInvite : picked.length ? t.roomStartInvite : t.roomStart}
-              </button>
-            </div>
+            {profile && (
+              <div className="flex items-center justify-end gap-2 px-3 pb-1 pt-3">
+                <button type="button" onClick={shut} className="rounded-md px-3 py-1.5 text-sm text-muted hover:text-text">
+                  {t.cancel}
+                </button>
+                <button
+                  type="button"
+                  disabled={busy || (!!current && !picked.length)}
+                  onClick={() => void start()}
+                  className="marker-fill sketch sketch-thin flex items-center gap-1.5 rounded-md px-3.5 py-1.5 text-sm font-semibold disabled:opacity-50"
+                >
+                  <Icon name="users" size={15} />
+                  {current ? t.roomInvite : picked.length ? t.roomStartInvite : t.roomStart}
+                </button>
+              </div>
+            )}
           </div>
         </motion.div>
       )}

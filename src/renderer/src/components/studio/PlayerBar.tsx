@@ -55,7 +55,7 @@ function Btn({
       className={`s-ib s-tip ${alignClass} !h-9 !w-9 ${on ? "on" : ""}`}
       aria-label={label}
       data-tip={tip ?? label}
-      aria-pressed={alwaysPressed ? on : on || undefined}
+      aria-pressed={expanded !== undefined ? undefined : alwaysPressed ? on : on || undefined}
       aria-expanded={expanded}
       aria-controls={controls}
       aria-disabled={disabled || undefined}
@@ -479,7 +479,7 @@ export default function StudioPlayerBar() {
           </div>
           <span className="s-player-sep" aria-hidden="true" />
           <div className="s-player-group">
-            <Btn icon="pip" label={t.miniPlayer} tip={t.tipMiniPlayer} onClick={() => void setMiniPlayer(true)} />
+            <Btn icon="pip" label={t.miniPlayer} tip={t.tipMiniPlayer} tipAlign="end" onClick={() => void setMiniPlayer(true)} />
             <Btn icon="expand" label={t.fullPlayer} tip={!track ? t.tipFullNeedTrack : t.tipFullPlayer} tipAlign="end" onClick={openFull} disabled={!track} />
           </div>
         </div>
