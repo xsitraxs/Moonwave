@@ -45,15 +45,28 @@ export default function LivingBackdrop() {
   const [layers, setLayers] = useState<Layer[]>(() => [{ ...want, id: 0, shown: true }]);
   // a new background: on top, hidden until ready (adjusting state while rendering, React's pattern for this)
   const top = layers[layers.length - 1]!;
-  if (top.key !== want.key) setLayers([...layers, { ...want, id: top.id + 1, shown: false }]);
+  if (top.key !== want.key) {
+    const visible = layers.filter((l) => l.shown);
+    if (visible[visible.length - 1]?.key === want.key) setLayers(visible);
+    else setLayers([...visible, { ...want, id: top.id + 1, shown: false }]);
+  }
 
   const ready = useCallback((id: number) => setLayers((ls) => (ls.some((l) => l.id === id && !l.shown) ? ls.map((l) => (l.id === id ? { ...l, shown: true } : l)) : ls)), []);
   // once a layer has faded in, everything under it can go
-  const settled = (id: number) =>
+  const settled = useCallback((id: number) => {
     setLayers((ls) => {
       const i = ls.findIndex((l) => l.id === id);
       return i > 0 && ls[i]!.shown ? ls.slice(i) : ls;
     });
+  }, []);
+
+  // Fallback cleanup if onTransitionEnd is missed (minimized window, rapid track switches, prefers-reduced-motion)
+  const topShownId = layers.length > 1 ? (layers.findLast((l, i) => i > 0 && l.shown)?.id ?? null) : null;
+  useEffect(() => {
+    if (topShownId === null) return;
+    const timer = window.setTimeout(() => settled(topShownId), FADE_MS + 200);
+    return () => window.clearTimeout(timer);
+  }, [topShownId, settled]);
 
   return (
     <div aria-hidden="true" className="pointer-events-none fixed inset-0 z-0 overflow-hidden bg-[var(--bg)]">
@@ -249,9 +262,8 @@ function LiquidField({ react, onReady }: { react: number; onReady: () => void })
     let pace = playingNow() ? 1 : 0;
     const settled = () => pace === (playingNow() ? 1 : 0);
 
-    const draw = () => {
-      const now = performance.now();
-      const dt = Math.min(0.1, (now - last) / 1000);
+    const draw = (now = performance.now()) => {
+      const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
       last = now;
       const target = playingNow() ? 1 : 0;
       pace = getActivity() === "active" ? pace + (target - pace) * Math.min(1, dt / 0.18) : target;
@@ -273,24 +285,38 @@ function LiquidField({ react, onReady }: { react: number; onReady: () => void })
       gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
     };
 
-    // run at 30 fps while it moves (music playing, window in front), while a new palette fades in, or while it eases
-    // into a pause or out of one
-    let timer = 0;
-    const tick = () => {
-      draw();
-      const moving = playingNow() && getActivity() === "active";
-      if (!moving && fade >= 1 && settled()) stop();
+    // run at 30 fps (vsync-aligned) while it moves (music playing, window in front), while a new palette fades in,
+    // or while it eases into a pause or out of one
+    let raf = 0;
+    const stop = () => {
+      if (!raf) return;
+      window.cancelAnimationFrame(raf);
+      raf = 0;
+    };
+    const tick = (now: number) => {
+      raf = 0;
+      if (getActivity() === "hidden") return;
+      if (now - last >= 33) {
+        draw(now);
+        const moving = playingNow() && getActivity() === "active";
+        if (!moving && fade >= 1 && settled()) return;
+      }
+      raf = window.requestAnimationFrame(tick);
     };
     const start = () => {
-      if (timer) return;
+      if (raf || getActivity() === "hidden") return;
       last = performance.now();
-      timer = window.setInterval(tick, 33);
+      raf = window.requestAnimationFrame(tick);
     };
-    const stop = () => {
-      window.clearInterval(timer);
-      timer = 0;
+    const sync = () => {
+      const act = getActivity();
+      if (act === "hidden") stop();
+      else if ((act === "active" && (playingNow() || !settled())) || fade < 1) start();
+      else {
+        stop();
+        draw();
+      }
     };
-    const sync = () => (getActivity() === "active" && (playingNow() || !settled()) ? start() : draw());
     draw();
     sync();
     readyRef.current();

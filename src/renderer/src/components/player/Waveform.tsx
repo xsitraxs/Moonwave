@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { useCallback, useEffect, useLayoutEffect, useRef, type KeyboardEvent, type PointerEvent } from "react";
 import type { Track } from "@shared/types";
 import { useWaveform } from "@/api/queries";
 import { bufferedEnd, currentTime } from "@/audio/engine";
@@ -7,6 +7,7 @@ import { getActivity, subscribeActivity } from "@/lib/activity";
 import { duration as fmt } from "@/lib/format";
 import { accentRgbNow, onPalette } from "@/lib/look";
 import { player, usePlayer, usePosition } from "@/state/player";
+import { useRoom } from "@/state/room";
 import { useSettings } from "@/state/settings";
 
 const FRAME_MS = 1000 / 30; // never more than 30 redraws a second
@@ -91,23 +92,45 @@ export default function Waveform({ track, height = 44, big = false, white = fals
   const t = useT();
   const wrapRef = useRef<HTMLDivElement>(null);
   const canvasRef = useRef<HTMLCanvasElement>(null);
+  const hoverLineRef = useRef<HTMLDivElement>(null);
+  const hoverTipRef = useRef<HTMLDivElement>(null);
+  const rectRef = useRef<DOMRect | null>(null);
   const { data } = useWaveform(track.waveformUrl);
   const durationS = usePlayer((s) => s.duration) || track.durationMs / 1000;
-  const playing = usePlayer((s) => s.status === "playing" || s.status === "loading");
-  const position = usePosition((s) => s.position);
-  const [hover, setHover] = useState<number | null>(null);
+  const status = usePlayer((s) => s.status);
+  const playing = status === "playing" || status === "loading";
   const drag = useRef<number | null>(null);
+  const pendingSeekRef = useRef<{ time: number; at: number; until: number } | null>(null);
   const kick = useRef<() => void>(() => {});
+  const lastAriaSec = useRef(-1);
   // read by the drawing loop without restarting it
-  const live = useRef({ playing, durationS });
+  const live = useRef({ playing, loading: status === "loading", durationS });
   useLayoutEffect(() => {
-    live.current = { playing, durationS };
-  }, [playing, durationS]);
+    live.current = { playing, loading: status === "loading", durationS };
+  }, [playing, status, durationS]);
+
+  const syncAria = useCallback((pos: number, force = false) => {
+    const el = wrapRef.current;
+    if (!el) return;
+    const sec = Math.max(0, Math.round(pos));
+    if (!force && sec === lastAriaSec.current) return;
+    lastAriaSec.current = sec;
+    const total = live.current.durationS;
+    el.setAttribute("aria-valuenow", String(sec));
+    el.setAttribute("aria-valuetext", `${fmt(sec * 1000)} / ${fmt(total * 1000)}`);
+  }, []);
+
+  useLayoutEffect(() => {
+    syncAria(usePosition.getState().position, true);
+  }, [durationS, syncAria]);
 
   useEffect(() => {
     const canvas = canvasRef.current;
     const wrap = wrapRef.current;
     if (!canvas || !wrap) return;
+    drag.current = null;
+    pendingSeekRef.current = null;
+    rectRef.current = wrap.getBoundingClientRect();
     const ctx = canvas.getContext("2d")!;
     const peaks = data ?? placeholder(track.id);
     const played = document.createElement("canvas");
@@ -123,7 +146,8 @@ export default function Waveform({ track, height = 44, big = false, white = fals
     let visible = true;
     let dirty = true;
     let glow = "";
-    let shadow = "";
+    let playheadColor = "";
+    let playheadHalo = "";
     let studio = false;
 
     const paint = () => {
@@ -139,7 +163,8 @@ export default function Waveform({ track, height = 44, big = false, white = fals
       // --accent itself is still easing to the new colour when a palette arrives; its plain rgb copy is not
       const accentRgb = white ? "255, 255, 255" : studio ? accentRgbNow() : "242, 220, 26";
       glow = white || studio ? `rgb(${accentRgb})` : cssColor("--glow");
-      shadow = `rgba(${accentRgb}, 0.8)`;
+      playheadColor = studio ? "#ffffff" : glow;
+      playheadHalo = studio ? "rgba(255, 255, 255, 0.22)" : `rgba(${accentRgb}, 0.28)`;
       paintBars(played.getContext("2d")!, peaks, w, h, dpr, { color: glow, alpha: 1, halo: `rgba(${accentRgb}, ${white ? 0.25 : studio ? 0.35 : 0.45})` }, track.id, bar, gap);
       // unplayed bars are a quiet bed, not a barcode: the played part and the white playhead carry the position
       paintBars(rest.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#8e8e98" : "#6b55c8", alpha: studio ? 0.18 : 0.55, halo: null }, track.id, bar, gap);
@@ -150,9 +175,27 @@ export default function Waveform({ track, height = 44, big = false, white = fals
     let lastBufX = -1;
     const frame = (now: number) => {
       raf = 0;
-      const { playing: moving, durationS: total } = live.current;
+      const { playing: moving, loading, durationS: total } = live.current;
       if (now - lastFrame >= FRAME_MS || dirty) {
-        const time = drag.current ?? currentTime();
+        let time: number;
+        if (drag.current !== null) {
+          time = drag.current;
+        } else {
+          const ct = currentTime();
+          const pending = pendingSeekRef.current;
+          if (pending) {
+            if (loading) pending.until = Math.max(pending.until, now + 1500);
+            const expected = moving && !loading ? pending.time + Math.max(0, now - pending.at) / 1000 : pending.time;
+            if (Math.abs(ct - expected) < 0.4 || (!loading && now >= pending.until)) {
+              pendingSeekRef.current = null;
+              time = loading && ct === 0 ? usePosition.getState().position : ct;
+            } else {
+              time = pending.time;
+            }
+          } else {
+            time = loading && ct === 0 ? usePosition.getState().position : ct;
+          }
+        }
         const x = Math.round(total > 0 ? (Math.min(time, total) / total) * w : 0);
         const buf = bufferedEnd();
         const bufX = total > 0 && buf > 0 ? Math.round((Math.min(buf, total) / total) * w) : 0;
@@ -167,19 +210,17 @@ export default function Waveform({ track, height = 44, big = false, white = fals
           if (bufX > x) ctx.drawImage(buffered, x, 0, bufX - x, h, x, 0, bufX - x, h);
           if (x > 0) ctx.drawImage(played, 0, 0, x, h, 0, 0, x, h);
           if (x > 0) {
-            // playhead: a thin glowing line across the whole height. In Studio it is always white so it reads over
-            // the accent spectrum, not just over the bars.
-            ctx.shadowColor = studio ? "rgba(255,255,255,0.75)" : shadow;
-            ctx.shadowBlur = 6 * dpr;
-            ctx.fillStyle = studio ? "#ffffff" : glow;
+            // playhead: a soft semi-transparent halo + bright 2 px line across the whole height (no per-frame shadowBlur).
+            ctx.fillStyle = playheadHalo;
+            ctx.fillRect(x - 3 * dpr, 0, 6 * dpr, h);
+            ctx.fillStyle = playheadColor;
             ctx.fillRect(x - dpr, 0, 2 * dpr, h);
-            ctx.shadowBlur = 0;
-            ctx.shadowColor = "transparent";
           }
         }
       }
-      // dragging: every frame; playing: wake up when the playhead has moved by about a pixel
+      // dragging: every frame; pending seek: check smoothly until settled; playing: wake when moved by ~1 px
       if (drag.current !== null) schedule();
+      else if (pendingSeekRef.current !== null) later(FRAME_MS);
       else if (moving) later(total > 0 ? Math.max(FRAME_MS, (total * 1000) / w) : 250);
     };
 
@@ -205,6 +246,7 @@ export default function Waveform({ track, height = 44, big = false, white = fals
     schedule();
 
     const ro = new ResizeObserver(() => {
+      rectRef.current = wrap.getBoundingClientRect();
       paint();
       schedule();
     });
@@ -238,53 +280,115 @@ export default function Waveform({ track, height = 44, big = false, white = fals
     };
   }, [data, track.id, height, big, white]);
 
-  // play/pause, a seek or a new duration: redraw (and keep going while playing)
-  useEffect(() => kick.current(), [position, playing, durationS]);
+  // play/pause or a new duration: redraw (and keep going while playing)
+  useEffect(() => kick.current(), [playing, durationS]);
 
-  const timeAt = (clientX: number) => {
-    const r = wrapRef.current!.getBoundingClientRect();
-    return Math.max(0, Math.min(1, (clientX - r.left) / r.width)) * durationS;
+  // imperative ARIA updates (<= 1x/s on integer second changes) and seek/paused redraws without React re-renders
+  useEffect(() => {
+    return usePosition.subscribe((s, prev) => {
+      if (drag.current === null && pendingSeekRef.current === null) syncAria(s.position);
+      if (!live.current.playing || Math.abs(s.position - prev.position) > 0.75) kick.current();
+    });
+  }, [syncAria]);
+
+  const showHover = (xPx: number, seconds: number) => {
+    const line = hoverLineRef.current;
+    const tip = hoverTipRef.current;
+    if (line) {
+      line.style.transform = `translateX(${xPx}px)`;
+      line.style.opacity = "1";
+    }
+    if (tip) {
+      tip.style.transform = `translateX(${xPx}px) translateX(-50%)`;
+      const label = fmt(seconds * 1000);
+      if (tip.textContent !== label) tip.textContent = label;
+      tip.style.opacity = "1";
+    }
   };
 
-  const onPointerDown = (e: PointerEvent) => {
+  const hideHover = () => {
+    if (hoverLineRef.current) hoverLineRef.current.style.opacity = "0";
+    if (hoverTipRef.current) hoverTipRef.current.style.opacity = "0";
+  };
+
+  const pointerAt = (clientX: number) => {
+    const r = rectRef.current ?? (rectRef.current = wrapRef.current!.getBoundingClientRect());
+    const width = Math.max(1, r.width);
+    const ratio = Math.max(0, Math.min(1, (clientX - r.left) / width));
+    return { xPx: ratio * width, time: ratio * live.current.durationS };
+  };
+
+  const onPointerEnter = (e: PointerEvent<HTMLDivElement>) => {
+    rectRef.current = e.currentTarget.getBoundingClientRect();
+    const { xPx, time } = pointerAt(e.clientX);
+    showHover(xPx, time);
+  };
+  const onPointerDown = (e: PointerEvent<HTMLDivElement>) => {
+    rectRef.current = e.currentTarget.getBoundingClientRect();
     e.currentTarget.setPointerCapture(e.pointerId);
-    drag.current = timeAt(e.clientX);
-    setHover(drag.current);
+    pendingSeekRef.current = null;
+    const { xPx, time } = pointerAt(e.clientX);
+    drag.current = time;
+    showHover(xPx, time);
     kick.current();
   };
-  const onPointerMove = (e: PointerEvent) => {
-    const at = timeAt(e.clientX);
-    setHover(at);
+  const onPointerMove = (e: PointerEvent<HTMLDivElement>) => {
+    const { xPx, time } = pointerAt(e.clientX);
+    showHover(xPx, time);
     if (drag.current !== null) {
-      drag.current = at;
+      drag.current = time;
       kick.current();
     }
   };
-  const onPointerUp = (e: PointerEvent) => {
+  const onPointerUp = (e: PointerEvent<HTMLDivElement>) => {
     if (drag.current === null) return;
-    player.seek(timeAt(e.clientX));
+    const { xPx, time } = pointerAt(e.clientX);
     drag.current = null;
+    const { room, me } = useRoom.getState();
+    if (!room || room.host === me) {
+      const now = performance.now();
+      pendingSeekRef.current = { time, at: now, until: now + 2000 };
+      syncAria(time, true);
+    }
+    player.seek(time);
+    const r = rectRef.current;
+    if (r && e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom) {
+      showHover(xPx, time);
+    } else {
+      hideHover();
+    }
     kick.current();
   };
   // the gesture was cancelled (window lost focus, a system gesture, the pointer left the window):
   // the seek never happened — stop pretending it did
   const onPointerCancel = () => {
+    const wasDragging = drag.current !== null;
     drag.current = null;
-    setHover(null);
+    hideHover();
+    if (wasDragging) kick.current();
   };
   const onLostPointerCapture = () => {
-    drag.current = null;
-    setHover(null);
+    if (drag.current !== null) onPointerCancel();
   };
   const onKey = (e: KeyboardEvent) => {
     if (e.key === "ArrowLeft" || e.key === "ArrowRight") {
       e.preventDefault();
       e.stopPropagation();
-      player.seekBy(e.key === "ArrowLeft" ? -5 : 5);
+      const delta = e.key === "ArrowLeft" ? -5 : 5;
+      const { room, me } = useRoom.getState();
+      if (!room || room.host === me) {
+        const now = performance.now();
+        const base = pendingSeekRef.current?.time ?? (live.current.loading && currentTime() === 0 ? usePosition.getState().position : currentTime());
+        const target = Math.min(live.current.durationS, Math.max(0, base + delta));
+        pendingSeekRef.current = { time: target, at: now, until: now + 2000 };
+        syncAria(target, true);
+        player.seek(target);
+      } else {
+        player.seekBy(delta);
+      }
+      kick.current();
     }
   };
-
-  const hoverLeft = hover !== null && durationS > 0 ? `${(hover / durationS) * 100}%` : "0";
 
   return (
     <div
@@ -296,27 +400,22 @@ export default function Waveform({ track, height = 44, big = false, white = fals
       aria-description={t.hkSeek}
       aria-valuemin={0}
       aria-valuemax={Math.max(1, Math.round(durationS))}
-      aria-valuenow={Math.round(position)}
-      aria-valuetext={`${fmt(position * 1000)} / ${fmt(durationS * 1000)}`}
       className="group relative w-full cursor-pointer touch-none rounded-sm"
       style={{ height }}
+      onPointerEnter={onPointerEnter}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
       onPointerCancel={onPointerCancel}
       onLostPointerCapture={onLostPointerCapture}
-      onPointerLeave={() => { if (drag.current === null) setHover(null); }}
+      onPointerLeave={() => {
+        if (drag.current === null) hideHover();
+      }}
       onKeyDown={onKey}
     >
       <canvas ref={canvasRef} className="block h-full w-full" />
-      {hover !== null && (
-        <>
-          <div aria-hidden="true" className="pointer-events-none absolute top-0 w-px bg-text/50" style={{ left: hoverLeft, height: "100%" }} />
-          <div aria-hidden="true" className="float-card paper-fill pointer-events-none absolute -top-7 -translate-x-1/2 rounded px-1.5 py-0.5 font-type text-xs text-text shadow" style={{ left: hoverLeft }}>
-            {fmt(hover * 1000)}
-          </div>
-        </>
-      )}
+      <div ref={hoverLineRef} aria-hidden="true" className="pointer-events-none absolute left-0 top-0 h-full w-px bg-text/50 opacity-0 will-change-transform" />
+      <div ref={hoverTipRef} aria-hidden="true" className="float-card paper-fill pointer-events-none absolute -top-7 left-0 rounded px-1.5 py-0.5 font-type text-xs text-text opacity-0 shadow will-change-transform" />
     </div>
   );
 }

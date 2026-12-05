@@ -1,5 +1,5 @@
 import { restoreQueueTail } from "@/state/queue";
-import { Fragment, useState, type KeyboardEvent } from "react";
+import { Fragment, memo, useCallback, useRef, useState, type KeyboardEvent } from "react";
 import type { Playlist, QueueSource, Track } from "@shared/types";
 import { artwork } from "@shared/types";
 import { queryClient } from "@/api/queries";
@@ -50,7 +50,20 @@ function Cover({ url, size }: { url: string | null; size: number }) {
   );
 }
 
-function Item({ track, index, alt, dragging, over, below, drag }: { track: Track; index: number; alt: boolean; dragging: boolean; over: boolean; below: boolean; drag: { start: () => void; over: () => void; drop: () => void; end: () => void } }) {
+interface ItemProps {
+  track: Track;
+  index: number;
+  alt: boolean;
+  dragging: boolean;
+  over: boolean;
+  below: boolean;
+  onDragStart: (index: number) => void;
+  onDragOver: (index: number) => void;
+  onDrop: (index: number) => void;
+  onDragEnd: () => void;
+}
+
+const Item = memo(function Item({ track, index, alt, dragging, over, below, onDragStart, onDragOver, onDrop, onDragEnd }: ItemProps) {
   const t = useT();
   const djSuggested = useDj((s) => s.reasons[track.id] !== undefined);
   const onKey = (e: KeyboardEvent) => {
@@ -73,17 +86,17 @@ function Item({ track, index, alt, dragging, over, below, drag }: { track: Track
       tabIndex={0}
       onDragStart={(e) => {
         e.dataTransfer.effectAllowed = "move";
-        drag.start();
+        onDragStart(index);
       }}
       onDragOver={(e) => {
         e.preventDefault();
-        drag.over();
+        onDragOver(index);
       }}
       onDrop={(e) => {
         e.preventDefault();
-        drag.drop();
+        onDrop(index);
       }}
-      onDragEnd={drag.end}
+      onDragEnd={onDragEnd}
       onDoubleClick={() => player.jumpTo(index)}
       onKeyDown={onKey}
       className={`s-qi group relative cursor-default ${djSuggested ? "s-qi-auto" : ""} ${dragging ? "opacity-40" : ""}`}
@@ -112,7 +125,7 @@ function Item({ track, index, alt, dragging, over, below, drag }: { track: Track
       </button>
     </li>
   );
-}
+});
 
 /** What is playing and what comes next; drag to reorder (or Alt+↑/↓), Delete removes, double-click plays. */
 export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}) {
@@ -126,6 +139,27 @@ export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}
   const from = useSourceLabel();
   const [drag, setDrag] = useState<number | null>(null);
   const [over, setOver] = useState<number | null>(null);
+  const dragRef = useRef<number | null>(null);
+
+  const handleDragStart = useCallback((qi: number) => {
+    dragRef.current = qi;
+    setDrag(qi);
+  }, []);
+  const handleDragOver = useCallback((qi: number) => {
+    setOver((prev) => (prev === qi ? prev : qi));
+  }, []);
+  const handleDrop = useCallback((qi: number) => {
+    if (dragRef.current !== null) player.move(dragRef.current, qi);
+    dragRef.current = null;
+    setDrag(null);
+    setOver(null);
+  }, []);
+  const handleDragEnd = useCallback(() => {
+    dragRef.current = null;
+    setDrag(null);
+    setOver(null);
+  }, []);
+
   const current = queue[index];
   const upcoming = queue.slice(index + 1, index + 1 + SHOWN);
   const more = queue.length - (index + 1) + pending;
@@ -152,6 +186,7 @@ export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}
         <ol>
           {upcoming.map((track, i) => {
             const qi = index + 1 + i;
+            const isOver = over === qi && drag !== null && drag !== qi;
             return (
               <Fragment key={`${track.id}-${qi}`}>
                 {qi === djHead && <div className="s-lbl mx-1.5 mb-1 mt-3">{t.djSuggestions}</div>}
@@ -162,21 +197,12 @@ export function QueueList({ showCurrent = true }: { showCurrent?: boolean } = {}
                   index={qi}
                   alt={substitute && track.playability !== "ok"}
                   dragging={drag === qi}
-                  over={over === qi && drag !== null && drag !== qi}
-                  below={drag !== null && drag < qi}
-                  drag={{
-                    start: () => setDrag(qi),
-                    over: () => setOver(qi),
-                    drop: () => {
-                      if (drag !== null) player.move(drag, qi);
-                      setDrag(null);
-                      setOver(null);
-                    },
-                    end: () => {
-                      setDrag(null);
-                      setOver(null);
-                    },
-                  }}
+                  over={isOver}
+                  below={isOver && drag < qi}
+                  onDragStart={handleDragStart}
+                  onDragOver={handleDragOver}
+                  onDrop={handleDrop}
+                  onDragEnd={handleDragEnd}
                 />
               </Fragment>
             );

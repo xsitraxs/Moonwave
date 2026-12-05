@@ -426,9 +426,9 @@ function saveTrackProgress(position: number) {
   const track = state.queue[state.index];
   if (!track || remote || !Number.isFinite(position)) return;
   const settings = useSettings.getState();
-  const before = settings.trackProgress;
+  const before = settings.trackProgress ?? {};
   const next = updateTrackProgress(before, track.id, position, state.duration || track.durationMs / 1000);
-  if (JSON.stringify(before) !== JSON.stringify(next)) settings.save({ trackProgress: next });
+  if (next !== before) settings.save({ trackProgress: next });
   lastProgressSave = Date.now();
 }
 

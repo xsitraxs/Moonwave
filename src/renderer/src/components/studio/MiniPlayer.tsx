@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type CSSProperties, type WheelEvent } from "react";
+import { useCallback, useEffect, useRef, useState, type CSSProperties, type WheelEvent } from "react";
 import { artwork, isLocalTrack } from "@shared/types";
 import { useT } from "@/i18n";
 import { duration } from "@/lib/format";
@@ -43,8 +43,39 @@ export default function MiniPlayer() {
   };
   const onWheel = (e: WheelEvent<HTMLButtonElement>) => stepVolume(e.deltaY < 0 ? 0.05 : -0.05);
 
+  const [dragState, setDragState] = useState<{ trackId: number; position: number } | null>(null);
+  const pointerDown = useRef(false);
+  const dragValueRef = useRef<number | null>(null);
+  const dragPosition: number | null = dragState && track && dragState.trackId === track.id ? dragState.position : null;
+  const isDragging = dragPosition !== null;
+
+  useEffect(() => {
+    pointerDown.current = false;
+    dragValueRef.current = null;
+  }, [track?.id]);
+
+  const finishDrag = useCallback(() => {
+    if (!pointerDown.current) return;
+    pointerDown.current = false;
+    const next = dragValueRef.current;
+    dragValueRef.current = null;
+    setDragState(null);
+    if (next !== null) player.seek(next);
+  }, []);
+
+  useEffect(() => {
+    if (!isDragging) return;
+    window.addEventListener("pointerup", finishDrag);
+    window.addEventListener("pointercancel", finishDrag);
+    return () => {
+      window.removeEventListener("pointerup", finishDrag);
+      window.removeEventListener("pointercancel", finishDrag);
+    };
+  }, [isDragging, finishDrag]);
+
+  const shownPosition = dragPosition ?? position;
   const max = Math.max(total, 1);
-  const fill = total > 0 ? Math.min(100, (position / total) * 100) : 0;
+  const fill = total > 0 ? Math.min(100, (shownPosition / total) * 100) : 0;
 
   return (
     <div className="mini-player" data-theme-scope="">
@@ -118,18 +149,35 @@ export default function MiniPlayer() {
         </div>
       </div>
       <div className="mini-progress">
-        <span>{duration(position * 1000)}</span>
+        <span>{duration(shownPosition * 1000)}</span>
         <input
           type="range"
           className="mini-seek"
           min={0}
           max={max}
           step={0.1}
-          value={Math.min(position, max)}
+          value={Math.min(shownPosition, max)}
           disabled={!track || !total}
           aria-label={t.hkSeek}
-          aria-valuetext={`${duration(position * 1000)} / ${duration(total * 1000)}`}
-          onChange={(event) => player.seek(Number(event.target.value))}
+          aria-valuetext={`${duration(shownPosition * 1000)} / ${duration(total * 1000)}`}
+          onPointerDown={() => {
+            if (!track) return;
+            pointerDown.current = true;
+            dragValueRef.current = null;
+            setDragState({ trackId: track.id, position: Math.min(position, max) });
+          }}
+          onPointerUp={finishDrag}
+          onPointerCancel={finishDrag}
+          onChange={(event) => {
+            if (!track) return;
+            const next = Number(event.target.value);
+            if (pointerDown.current) {
+              dragValueRef.current = next;
+              setDragState({ trackId: track.id, position: next });
+            } else {
+              player.seek(next);
+            }
+          }}
           style={{ "--fill": `${fill}%` } as CSSProperties}
         />
         <span>{duration(total * 1000)}</span>
