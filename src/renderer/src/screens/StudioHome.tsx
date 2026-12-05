@@ -526,7 +526,7 @@ export default function StudioHome() {
       {seeds.length > 0 && (
         <Row title={t.stations} action={t.showAll} onAction={() => open("stations", { name: "stations" })}>
           {seeds.map((s) => (
-            <Card key={s.id} cover={s.artworkUrl} title={t.stationOf(s.title)} sub={t.basedOnTrack} onClick={() => void startStation(s).catch(() => toast(t.stationFailed))} />
+            <Card key={s.id} cover={s.artworkUrl} title={s.title} sub={t.basedOnTrack} onClick={() => void startStation(s).catch(() => toast(t.stationFailed))} />
           ))}
         </Row>
       )}

@@ -34,8 +34,7 @@ function PlaylistCard({ playlist, index }: { playlist: Playlist; index: number }
         <span className="min-w-0 px-1 pb-1">
           <span className="line-clamp-2 block text-[0.95rem] font-medium leading-snug text-text">{playlist.title}</span>
           <span className="mt-1 block truncate text-xs text-muted">
-            {playlist.isAlbum ? `${t.album} · ` : ""}
-            {playlist.user.username} · {t.tracks(playlist.trackCount)}
+            {[playlist.isAlbum ? t.album : "", playlist.user.username, t.tracks(playlist.trackCount)].filter(Boolean).join(" · ")}
           </span>
         </span>
       </button>
@@ -57,8 +56,7 @@ function PlaylistCard({ playlist, index }: { playlist: Playlist; index: number }
       <div className="min-w-0 px-0.5">
         <div className="line-clamp-2 text-[0.95rem] font-medium leading-snug text-text">{playlist.title}</div>
         <div className="mt-1 truncate font-type text-xs text-muted">
-          {playlist.isAlbum ? `${t.album} · ` : ""}
-          {playlist.user.username} · {t.tracks(playlist.trackCount)}
+          {[playlist.isAlbum ? t.album : "", playlist.user.username, t.tracks(playlist.trackCount)].filter(Boolean).join(" · ")}
         </div>
       </div>
     </button>

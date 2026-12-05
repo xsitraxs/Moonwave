@@ -71,7 +71,7 @@ export function Stations() {
       {seeds.length ? (
         <div className="grid grid-cols-[repeat(auto-fill,minmax(160px,1fr))] gap-x-5 gap-y-7">
           {seeds.map((s) => (
-            <button key={s.id} type="button" onClick={() => start(s)} disabled={busy !== null} className="group min-w-0 text-left disabled:opacity-70">
+            <button key={s.id} type="button" aria-label={t.stationOf(s.title)} onClick={() => start(s)} disabled={busy !== null} className="group min-w-0 text-left disabled:opacity-70">
               <span className="relative block aspect-square overflow-hidden rounded-md bg-[var(--paper)] shadow-[0_10px_24px_rgba(0,0,0,0.35)]">
                 {s.artworkUrl ? <img src={artwork(s.artworkUrl, "t300x300") ?? undefined} alt="" loading="lazy" className="h-full w-full scale-110 object-cover blur-[2px] brightness-75" draggable={false} /> : <span className="stipple-night block h-full w-full" />}
                 <span className="absolute inset-0 grid place-items-center">
@@ -81,7 +81,7 @@ export function Stations() {
                 </span>
                 {busy === s.id && <span className="absolute inset-x-0 bottom-0 bg-black/60 py-1 text-center font-type text-[0.7rem] text-white">{t.loadingMore}</span>}
               </span>
-              <span className="mt-2 block truncate text-sm font-semibold text-text">{t.stationOf(s.title)}</span>
+              <span className="mt-2 block truncate text-sm font-semibold text-text">{s.title}</span>
               <span className="block truncate text-xs text-muted">{t.basedOn(s.artist)}</span>
             </button>
           ))}
