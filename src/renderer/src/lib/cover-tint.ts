@@ -1,4 +1,5 @@
 import { artwork } from "@shared/types";
+import { useNav } from "@/state/nav";
 import { usePlayer } from "@/state/player";
 import { useSettings } from "@/state/settings";
 
@@ -21,7 +22,7 @@ const SIZE = 24;
 const HAZE_HUE = 250;
 /** how many covers' tones are remembered: the queue of a session, roughly */
 const TONE_LIMIT = 64;
-let lastUrl: string | null = null;
+let lastKey: string | null = null;
 let job = 0;
 /** the tones read so far, by cover URL ([hue, saturation], or null for a grey / dark one) */
 const tones = new Map<string, [number, number] | null>();
@@ -119,15 +120,16 @@ async function update() {
   const { queue, index } = usePlayer.getState();
   const t = queue[index];
   const url = on && t?.artworkUrl ? artwork(t.artworkUrl, "t67x67") : null;
-  if (url === lastUrl) return;
-  lastUrl = url;
-  const mine = ++job;
   const root = document.documentElement;
   // the clouds and the edge glow belong to the night design only (the studio one paints its own backdrop); with a low
   // quality setting or a hidden window nothing moves anyway, and no cover is read for them
   const sky = root.dataset.design !== "studio" && !prefs.look.lite && root.dataset.activity !== "hidden";
   // the far stippled haze: only a page that shows a .stipple-night has one (the placeholder of a cover-less item)
   const haze = !!root.querySelector(".stipple-night");
+  const stateKey = `${url ?? ""}|${sky ? 1 : 0}|${haze ? 1 : 0}`;
+  if (stateKey === lastKey) return;
+  lastKey = stateKey;
+  const mine = ++job;
   // nothing on this page takes a colour from the cover: no image to fetch, no canvas to read
   if (!url || (!sky && !haze)) return apply(null, sky, haze);
   try {
@@ -140,6 +142,14 @@ async function update() {
 
 export function initCoverTint() {
   usePlayer.subscribe((s, prev) => s.queue[s.index] !== prev.queue[prev.index] && void update());
-  useSettings.subscribe((s, prev) => (s.prefs.coverTint !== prev.prefs.coverTint || s.prefs.look.neutralBg !== prev.prefs.look.neutralBg) && void update());
+  useSettings.subscribe(
+    (s, prev) =>
+      (s.prefs.coverTint !== prev.prefs.coverTint ||
+        s.prefs.look.neutralBg !== prev.prefs.look.neutralBg ||
+        s.prefs.look.design !== prev.prefs.look.design ||
+        s.prefs.look.lite !== prev.prefs.look.lite) &&
+      void update(),
+  );
+  useNav.subscribe((s, prev) => s.route !== prev.route && requestAnimationFrame(() => void update()));
   void update();
 }
