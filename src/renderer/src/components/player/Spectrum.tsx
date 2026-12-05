@@ -1,13 +1,12 @@
 import { AnimatePresence, motion } from "framer-motion";
 import { useEffect, useRef, type CSSProperties } from "react";
 import type { SpectrumLook } from "@shared/ipc";
-import { analyser } from "@/audio/engine";
 import { useT } from "@/i18n";
+import { acquireAudioConsumer, getAudioFrame } from "@/lib/audioFrame";
 import { enterFast, exit } from "@/lib/motion";
 import { accentRgbNow } from "@/lib/look";
 import { usePlayingLoop } from "@/lib/playingLoop";
 import { useSettings } from "@/state/settings";
-import { spectrum } from "./CoverRing";
 import Icon from "../ui/Icon";
 
 const BANDS = 48;
@@ -16,12 +15,14 @@ const BANDS = 48;
  * The sound along the bottom of the full screen player: bars, thin lines or columns of dots, the lows in the middle
  * (mirrored to both sides) or on the left. At rest a row of quiet dots stays, like the reference players.
  */
+/** the resting row's bands: all quiet (the shared frame's bands are never used for the silent draw) */
+const QUIET = new Float32Array(BANDS);
+
 export function BottomSpectrum({ look }: { look: SpectrumLook }) {
   const canvas = useRef<HTMLCanvasElement>(null);
-  const levels = useRef(new Float32Array(BANDS));
-  const buf = useRef<Uint8Array<ArrayBuffer> | null>(null);
+  const releaseAudio = useRef<(() => void) | null>(null);
 
-  const draw = (silent: boolean) => {
+  const draw = (silent: boolean, now = 0) => {
     const cv = canvas.current;
     if (!cv) return;
     const dpr = window.devicePixelRatio || 1;
@@ -32,13 +33,10 @@ export function BottomSpectrum({ look }: { look: SpectrumLook }) {
       cv.height = h;
     }
     const g = cv.getContext("2d")!;
-    // without an analyser (no chain, or it is not carrying the sound) the bars fall back to their resting look
-    const node = silent ? null : analyser();
-    if (node) {
-      buf.current ??= new Uint8Array(node.frequencyBinCount);
-      spectrum(node, buf.current, levels.current);
-    } else levels.current.fill(0);
-    const lv = levels.current;
+    // without an analyser (no chain, or it is not carrying the sound) the bars fall back to their resting look;
+    // with one, this frame's shared bands (lib/audioFrame — one FFT read for the whole app per frame)
+    const frame = silent ? null : getAudioFrame(now);
+    const lv = frame ? frame.bands : QUIET;
     g.clearRect(0, 0, w, h);
     const rgb = look.color === "white" ? "255, 255, 255" : accentRgbNow();
     const step = (look.style === "lines" ? 7 : 14) * dpr;
@@ -70,10 +68,22 @@ export function BottomSpectrum({ look }: { look: SpectrumLook }) {
   };
 
   usePlayingLoop(
-    () => draw(false),
-    () => draw(true),
+    (now) => {
+      releaseAudio.current ??= acquireAudioConsumer();
+      draw(false, now);
+    },
+    () => {
+      releaseAudio.current?.();
+      releaseAudio.current = null;
+      draw(true);
+    },
     [look.style, look.color, look.mirror, look.height],
   );
+  // unmounting mid-play must hand the audio slot back too (usePlayingLoop's cleanup does not call its idle)
+  useEffect(() => () => {
+    releaseAudio.current?.();
+    releaseAudio.current = null;
+  }, []);
   // the resting row as soon as it shows (and after a resize)
   useEffect(() => {
     draw(true);

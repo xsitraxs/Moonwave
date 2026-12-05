@@ -56,54 +56,96 @@ function rgb([h, s, l]: RGB): RGB {
   return [f(p, q, h + 1 / 3) * 255, f(p, q, h) * 255, f(p, q, h - 1 / 3) * 255];
 }
 
-/** k-means on a 40×40 copy (farthest-point seeds, 8 rounds): the biggest groups fill the field, the most vivid one leads */
+/** one reused 40×40 canvas for reading palettes — creating a canvas per track change was pure allocation churn */
+let paletteCanvas: HTMLCanvasElement | null = null;
+let paletteCtx: CanvasRenderingContext2D | null = null;
+function paletteContext(): CanvasRenderingContext2D {
+  if (!paletteCtx) {
+    paletteCanvas = document.createElement("canvas");
+    paletteCanvas.width = paletteCanvas.height = 40;
+    paletteCtx = paletteCanvas.getContext("2d", { willReadFrequently: true });
+  }
+  return paletteCtx!;
+}
+
+/**
+ * k-means on a 40×40 copy (farthest-point seeds, 8 rounds): the biggest groups fill the field, the most vivid one
+ * leads. The clustering runs over the raw RGBA bytes with flat typed-array accumulators — no per-pixel arrays and
+ * no per-pixel closures — with the same seeding, tie-breaking and rounds as before, so palettes are identical.
+ */
 export function paletteOf(source: CanvasImageSource): Palette {
   const S = 40;
-  const canvas = document.createElement("canvas");
-  canvas.width = canvas.height = S;
-  const g = canvas.getContext("2d", { willReadFrequently: true })!;
+  const g = paletteContext();
   g.drawImage(source, 0, 0, S, S);
   const d = g.getImageData(0, 0, S, S).data;
-  const px: RGB[] = [];
-  for (let i = 0; i < d.length; i += 4) px.push([d[i]!, d[i + 1]!, d[i + 2]!]);
-  const dist = (a: RGB, b: RGB) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2;
-  const centres: RGB[] = [px[0]!];
-  while (centres.length < 6) {
-    let best = px[0]!;
+  // six centres, flat r/g/b triples; seeded by farthest-point sampling from the first pixel
+  const centres = new Float64Array(18);
+  centres[0] = d[0]!;
+  centres[1] = d[1]!;
+  centres[2] = d[2]!;
+  for (let c = 1; c < 6; c++) {
+    let best = 0;
     let far = -1;
-    for (const p of px) {
-      const m = Math.min(...centres.map((c) => dist(p, c)));
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i]!;
+      const gr = d[i + 1]!;
+      const b = d[i + 2]!;
+      let m = Infinity;
+      for (let j = 0; j < c; j++) {
+        const dr = r - centres[j * 3]!;
+        const dg = gr - centres[j * 3 + 1]!;
+        const db = b - centres[j * 3 + 2]!;
+        const v = dr * dr + dg * dg + db * db;
+        if (v < m) m = v;
+      }
       if (m > far) {
         far = m;
-        best = p;
+        best = i;
       }
     }
-    centres.push(best);
+    centres[c * 3] = d[best]!;
+    centres[c * 3 + 1] = d[best + 1]!;
+    centres[c * 3 + 2] = d[best + 2]!;
   }
-  let counts: number[] = [];
+  const sums = new Float64Array(18);
+  const counts = new Int32Array(6);
   for (let round = 0; round < 8; round++) {
-    const sums = centres.map(() => [0, 0, 0]);
-    counts = centres.map(() => 0);
-    for (const p of px) {
+    sums.fill(0);
+    counts.fill(0);
+    for (let i = 0; i < d.length; i += 4) {
+      const r = d[i]!;
+      const gr = d[i + 1]!;
+      const b = d[i + 2]!;
       let k = 0;
       let near = Infinity;
-      centres.forEach((c, j) => {
-        const v = dist(p, c);
+      for (let j = 0; j < 6; j++) {
+        const dr = r - centres[j * 3]!;
+        const dg = gr - centres[j * 3 + 1]!;
+        const db = b - centres[j * 3 + 2]!;
+        const v = dr * dr + dg * dg + db * db;
         if (v < near) {
           near = v;
           k = j;
         }
-      });
-      sums[k]![0]! += p[0];
-      sums[k]![1]! += p[1];
-      sums[k]![2]! += p[2];
+      }
+      sums[k * 3]! += r;
+      sums[k * 3 + 1]! += gr;
+      sums[k * 3 + 2]! += b;
       counts[k]!++;
     }
-    centres.forEach((_, j) => {
-      if (counts[j]) centres[j] = sums[j]!.map((v) => v / counts[j]!) as RGB;
-    });
+    for (let j = 0; j < 6; j++) {
+      if (!counts[j]) continue;
+      centres[j * 3] = sums[j * 3]! / counts[j]!;
+      centres[j * 3 + 1] = sums[j * 3 + 1]! / counts[j]!;
+      centres[j * 3 + 2] = sums[j * 3 + 2]! / counts[j]!;
+    }
   }
-  const groups = centres.map((c, j) => ({ c, n: counts[j]!, h: hsl(c) })).filter((x) => x.n > 0).sort((a, b) => b.n - a.n);
+  const groups = Array.from({ length: 6 }, (_, j) => {
+    const c: RGB = [centres[j * 3]!, centres[j * 3 + 1]!, centres[j * 3 + 2]!];
+    return { c, n: counts[j]!, h: hsl(c) };
+  })
+    .filter((x) => x.n > 0)
+    .sort((a, b) => b.n - a.n);
   const score = (x: (typeof groups)[number]) => x.h[1] * Math.sqrt(x.n) * (1 - Math.abs(x.h[2] - 0.5));
   const vivid = [...groups].sort((a, b) => score(b) - score(a))[0]!;
   const [hue, sat] = vivid.h;
@@ -171,11 +213,20 @@ async function fromVideo(url: string): Promise<Palette> {
   v.muted = true;
   v.preload = "auto";
   v.src = url;
-  await new Promise<void>((ok, fail) => {
-    v.onloadeddata = () => ok();
-    v.onerror = () => fail(new Error("video"));
-  });
-  return paletteOf(v);
+  try {
+    await new Promise<void>((ok, fail) => {
+      v.onloadeddata = () => ok();
+      v.onerror = () => fail(new Error("video"));
+    });
+    return paletteOf(v);
+  } finally {
+    // let go of the decoded media (and its file handle) at once, instead of leaving it to the GC — the same
+    // release useFirstFrame in LivingBackdrop does for its own throwaway <video>
+    v.onloadeddata = null;
+    v.onerror = null;
+    v.removeAttribute("src");
+    v.load();
+  }
 }
 
 /** "#rrggbb" → RGB; null for "" (the accent then comes from the picture) */
