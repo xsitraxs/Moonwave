@@ -19,3 +19,15 @@ test("keeps at most the 100 most recently updated tracks", () => {
   assert.equal(saved["t:0"], 20);
   assert.equal(saved["t:1"], undefined);
 });
+
+test("returns the exact same reference when nothing changed", () => {
+  const empty: Record<string, number> = {};
+  assert.equal(updateTrackProgress(empty, 42, 2.5, 120), empty);
+  assert.equal(updateTrackProgress(empty, 42, 118, 120), empty);
+  assert.equal(updateTrackProgress(empty, 42, NaN, 120), empty);
+
+  const saved = updateTrackProgress(empty, 42, 35.2, 120);
+  assert.notEqual(saved, empty);
+  assert.equal(updateTrackProgress(saved, 42, 35.9, 120), saved);
+  assert.equal(updateTrackProgress(saved, 99, 1.0, 120), saved);
+});

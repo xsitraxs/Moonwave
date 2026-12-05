@@ -47,7 +47,7 @@ html[data-design="studio"] {
   --tp-acid: var(--accent);
   --tp-acid-fg: var(--on-accent);
   --glass-a: 0.58;
-  --pblur: 30px;
+  --pblur: 16px;
   --bg-blur: 14px;
   --veil: 0.72;
   --glass: rgba(var(--glass-rgb), var(--glass-a));
@@ -78,13 +78,21 @@ html[data-design="studio"] :focus-visible {
 }
 
 /* ── the background ── */
-.studio-field,
+.studio-field {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
 .studio-media {
   position: absolute;
   inset: -40px;
   width: calc(100% + 80px);
   height: calc(100% + 80px);
   filter: blur(var(--bg-blur)) saturate(1.1);
+}
+html.lite .studio-media {
+  filter: none;
 }
 .studio-media img,
 .studio-media video {
