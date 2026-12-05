@@ -160,9 +160,9 @@ const Halo = memo(function Halo({ track, size, bottomReach }: { track: Track; si
   );
 });
 
-const Elapsed = memo(function Elapsed() {
+const Elapsed = memo(function Elapsed({ studio = false }: { studio?: boolean }) {
   const position = usePosition((s) => s.position);
-  return <span className="font-type text-xs tabular-nums text-muted">{duration(position * 1000)}</span>;
+  return <span className={`font-type tabular-nums ${studio ? "text-[11px] text-white/50" : "text-xs text-muted"}`}>{duration(position * 1000)}</span>;
 });
 
 /** Studio, full screen: a compact volume under the transport, with the value beside it while it is used. */
@@ -173,7 +173,7 @@ const FullVolume = memo(function FullVolume({ width }: { width: number }) {
   const shown = muted ? 0 : volume;
   const label = muted ? t.unmute : t.mute;
   return (
-    <div className="group/volume mt-3 flex items-center justify-center gap-2" style={{ width }}>
+    <div className="group/volume relative mt-4 flex items-center justify-center gap-2" style={{ width }}>
       <button
         type="button"
         onClick={player.toggleMute}
@@ -198,7 +198,7 @@ const FullVolume = memo(function FullVolume({ width }: { width: number }) {
       />
       <output
         aria-hidden="true"
-        className="w-9 shrink-0 text-right text-[11px] tabular-nums text-muted opacity-0 transition-opacity group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 group-active/volume:opacity-100"
+        className="pointer-events-none absolute left-full ml-2 w-9 text-left text-[11px] tabular-nums text-muted opacity-0 transition-opacity group-hover/volume:opacity-100 group-focus-within/volume:opacity-100 group-active/volume:opacity-100"
       >
         {Math.round(shown * 100)}%
       </output>
@@ -268,7 +268,7 @@ const Remaining = memo(function Remaining({ totalS }: { totalS: number }) {
       onClick={() => setShowRemaining((v) => !v)}
       aria-label={tip}
       data-tip={tip}
-      className="s-tip font-type text-xs tabular-nums text-muted transition-colors motion-color hover:text-text"
+      className="s-tip font-type text-[11px] tabular-nums text-white/50 transition-colors motion-color hover:text-text"
     >
       {label}
     </button>
@@ -306,7 +306,7 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
       // under the cover: title + artist (+ the ALT pill and the DJ line when they are there), the waveform with its
       // times, the transport and (studio) the volume; above it the cover keeps a fifth of its size as room for the
       // bloom and the rays, and the title always sits GAP_TITLE below the cover
-      const below = studio ? 252 : 198;
+      const below = studio ? 270 : 198;
       setSize(Math.round(Math.max(150, Math.min(studio ? 420 : 340, (height - below - GAP_TITLE) / 1.2, width / 1.52))));
     };
     fit();
@@ -346,7 +346,7 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
               close();
               go({ name: "track", id: track.id });
             }}
-            className={studio ? "text-[22px] leading-tight tracking-[-0.015em]" : "text-[1.45rem] leading-tight"}
+            className={studio ? "text-[22px] !font-bold leading-tight tracking-[-0.015em] !text-[var(--text-primary)]" : "text-[1.45rem] leading-tight"}
           />
           <button
             type="button"
@@ -354,7 +354,7 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
               close();
               go({ name: "profile", userId: track.user.id });
             }}
-            className="mt-1 block max-w-full truncate text-left text-sm text-muted hover:text-text hover:underline"
+            className={`block max-w-full truncate text-left hover:text-text hover:underline ${studio ? "mt-0.5 text-[13.5px] text-white/60" : "mt-1 text-sm text-muted"}`}
           >
             {track.artist}
           </button>
@@ -374,17 +374,17 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
         />
         <DjVotes trackId={track.id} />
       </div>
-      <div className="np-ui mt-3" style={{ width }}>
+      <div className={`np-ui ${studio ? "mt-5" : "mt-3"}`} style={{ width }}>
         {sound ? <Waveform key={sound.id} track={sound} height={34} big={studio} white={white} /> : <div className="h-[34px]" />}
         <div className="mt-1 flex items-center justify-between">
-          <Elapsed />
+          <Elapsed studio={studio} />
           {studio ? <Remaining totalS={totalS} /> : <span className="font-type text-xs tabular-nums text-muted">{duration((durationS || 0) * 1000)}</span>}
         </div>
       </div>
       {studio ? (
         // one clean gap between the transport buttons: no negative margins, so the click areas, the hover and the
         // focus rings of Prev / Play / Next never overlap each other
-        <div className="np-ui mt-2 flex items-center justify-center gap-2" style={{ width }}>
+        <div className="np-ui mt-3.5 flex items-center justify-center gap-3" style={{ width }}>
           <StageButton icon="shuffle" label={t.shuffle} on={shuffle && !inRoom} pressed={shuffle && !inRoom} onClick={player.toggleShuffle} disabled={inRoom} size={18} className="h-8 w-8" />
           <StageButton icon="prev" label={t.previous} onClick={player.prev} disabled={roomMember} size={22} className="h-10 w-10 !text-text" />
           <StudioPlay />
@@ -546,7 +546,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     markAway(false);
     if (at < 0) return;
     const row = box.current?.querySelector<HTMLElement>(`[data-line="${at}"]`);
-    if (row) box.current!.scrollTo({ top: row.offsetTop - box.current!.clientHeight * 0.4 + row.offsetHeight / 2, behavior: fast || still ? "instant" : "smooth" });
+    if (row) box.current!.scrollTo({ top: row.offsetTop - box.current!.clientHeight * 0.32 + row.offsetHeight / 2, behavior: fast || still ? "instant" : "smooth" });
   };
 
   useEffect(() => {
@@ -554,7 +554,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     if (!el || at < 0 || Date.now() - userScroll.current < 4000) return;
     const row = el.querySelector<HTMLElement>(`[data-line="${at}"]`);
     if (!row) return;
-    const top = row.offsetTop - el.clientHeight * 0.4 + row.offsetHeight / 2;
+    const top = row.offsetTop - el.clientHeight * 0.32 + row.offsetHeight / 2;
     // joining mid-song (or aligned timings just landing): start on the line, don't glide from the top
     if (snapFor.current !== lines) {
       el.scrollTop = top;
@@ -581,10 +581,10 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
             markAway(true);
           }
         }}
-        className={`np-lines relative h-full overflow-y-auto pr-10${fast ? " fast" : ""}`}
+        className={`np-lines relative h-full overflow-y-auto pr-2${fast ? " fast" : ""}`}
         data-keys-own
       >
-        <div className="h-[40%]" />
+        <div className="h-[32%]" />
         {lines.map((l, i) => {
           const d = Math.abs(i - at);
           return (
@@ -655,7 +655,7 @@ const Words = memo(function Words({
   if (phase === "ready") {
     if (l?.synced?.length) return <SweepLines key={l.aligned ? "aligned" : "source"} lines={l.synced} />;
     return (
-      <div className="np-lines h-full overflow-y-auto pr-10" data-keys-own>
+      <div className="np-lines h-full overflow-y-auto pr-2" data-keys-own>
         <p className="whitespace-pre-line py-[18vh] text-[1.35rem] font-medium leading-relaxed text-white/90">{l?.plain}</p>
       </div>
     );
@@ -972,7 +972,7 @@ function StudioFull() {
         </div>
       </header>
       {track ? (
-        <StudioBody track={track} sound={sound} right={right} scale={tab === "visualizer" ? 1.08 : 1} bottom={bottomBand ? spec.height + 72 : 56}>
+        <StudioBody track={track} sound={sound} right={right} scale={tab === "visualizer" ? 1.08 : 1} bottom={bottomBand ? spec.height + 80 : 68}>
           {tab === "queue" ? (
             <div className="s-fullq-panel s-glass w-full max-w-[540px]">{listeners ? <RoomPanel /> : <QueuePanel showCurrent={false} />}</div>
           ) : searching ? (

@@ -2,8 +2,8 @@
 
 /* the lines fade out at the top and bottom edges; no scrollbar */
 .np-lines {
-  mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 70%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 22%, #000 70%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 82%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 82%, transparent 100%);
   scrollbar-width: none;
 }
 .np-lines::-webkit-scrollbar {
@@ -13,15 +13,16 @@
 .np-line {
   display: block;
   width: 100%;
-  padding: 9px 12px;
+  padding: 10px 14px 10px 18px;
+  margin-block: 4px;
   border-radius: 8px;
   text-align: left;
-  font-size: clamp(22px, 2.3vw, 34px);
+  font-size: clamp(21px, 2.2vw, 30px);
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.22;
+  line-height: 1.32;
   /* The lyrics stage provides a dark scrim; avoid heavy halos around the words. */
-  color: rgba(255, 255, 255, 0.82);
+  color: rgba(255, 255, 255, 0.50);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   transition:
     color var(--motion-slow-move),
@@ -34,10 +35,11 @@
 }
 .np-line.near {
   filter: none;
+  color: rgba(255, 255, 255, 0.62);
 }
 .np-line.far {
   filter: none;
-  color: rgba(255, 255, 255, 0.72);
+  color: rgba(255, 255, 255, 0.36);
 }
 .np-line:hover,
 .np-line:focus-visible {
@@ -48,21 +50,26 @@
 .np-line[aria-current="true"],
 .lyrics-panel-line[aria-current="true"] {
   position: relative;
-  background-color: rgb(255 255 255 / 0.13);
+  background-color: rgba(var(--accent-rgb, 255, 255, 255), 0.11);
   color: #fff;
-  font-weight: 700;
+  font-weight: 600;
 }
 /* the marker bar is its own straight stroke: an inset box-shadow followed the row's rounded corners and bent */
 .np-line[aria-current="true"]::before,
 .lyrics-panel-line[aria-current="true"]::before {
   content: "";
   position: absolute;
-  left: 4px;
-  top: 8px;
-  bottom: 8px;
+  left: 6px;
+  top: 10px;
+  bottom: 10px;
   width: 3px;
   border-radius: 2px;
-  background: var(--glow, #fff);
+  background: var(--accent, var(--glow, #fff));
+}
+.lyrics-panel-line[aria-current="true"]::before {
+  left: 4px;
+  top: 6px;
+  bottom: 6px;
 }
 @media (forced-colors: active) {
   .np-line[aria-current="true"],
@@ -72,7 +79,7 @@
   }
 }
 .np-line.on .w {
-  background-image: linear-gradient(90deg, #f6f6f8 var(--k, 0%), rgba(255, 255, 255, 0.8) var(--k, 0%));
+  background-image: linear-gradient(90deg, #ffffff var(--k, 0%), rgba(255, 255, 255, 0.42) var(--k, 0%));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -134,7 +141,7 @@
   font-style: italic;
 }
 .np-line.on .w.bg {
-  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.92) var(--k, 0%), rgba(255, 255, 255, 0.8) var(--k, 0%));
+  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.92) var(--k, 0%), rgba(255, 255, 255, 0.42) var(--k, 0%));
 }
 
 /* Local scrim keeps light, dark and saturated artwork from washing out the words. */
@@ -157,14 +164,13 @@
 
 /* ── Studio: one calm glass surface for the words, in the same colour temperature as the rest of the player ── */
 html[data-design="studio"] .lyrics-stage {
-  padding: 12px 14px 10px;
+  padding: 16px 18px 12px;
   border: 1px solid var(--s-line);
-  border-radius: var(--r);
+  border-radius: 14px;
   /* The karaoke floor: the stage follows the user's glass setting (Settings → Appearance → panel opacity) but
-     never goes under 0.88/0.78 — far above the 0.56 minimum the words need — so synchronized lines stay readable
-     even at "transparent glass" (10–15 %) over a bright cover. Worst case measured over a pure-white cover at
-     15 % with the background dimming at 0 %: card surface ≥ 15.8:1, the active line over its own 0.13 highlight
-     ≥ 9.9:1, far lines ≥ 8.1:1 — every one of them past WCAG AAA (7:1). */
+     never goes under 0.88/0.78 — so the active line (#fff over the 0.11 accent tint) stays well past WCAG AAA
+     even at "transparent glass" (10–15 %) over a bright cover. Surrounding lines step down (0.62 / 0.50 / 0.36)
+     for reading focus and return to #fff on hover or keyboard focus. */
   background: linear-gradient(
     to bottom,
     rgba(var(--glass-rgb), max(var(--glass-a), 0.88)),
@@ -182,8 +188,20 @@ html[data-design="studio"] .lyrics-stage .np-line {
 }
 /* the source line is a quiet footnote, not a second black panel */
 html[data-design="studio"] .lyrics-actions {
-  padding: 8px 2px 0;
+  padding: 10px 14px 2px 18px;
+  border-top: 1px solid var(--s-line);
+  border-radius: 0;
   background: transparent;
+  color: rgba(255, 255, 255, 0.52);
+}
+html[data-design="studio"] .lyrics-actions .s-btn {
+  color: var(--muted);
+  border-color: var(--s-line);
+  font-weight: 500;
+}
+html[data-design="studio"] .lyrics-actions .s-btn:hover:not(:disabled) {
+  color: var(--text);
+  border-color: var(--s-line2);
 }
 html[data-design="studio"] .lyrics-search-surface {
   border: 1px solid var(--s-line);
@@ -226,17 +244,17 @@ html[data-design="studio"].thin-glass .lyrics-stage {
 /* ── "Up next: …" in the full player's top bar ── */
 .s-next {
   display: flex;
-  height: 28px;
+  height: 30px;
   max-width: min(360px, 36vw);
   align-items: center;
   gap: 6px;
-  padding: 0 12px;
+  padding: 0 14px;
   border-radius: 999px;
   border: 1px solid var(--s-line);
   background: rgba(var(--glass-rgb), 0.72);
   backdrop-filter: blur(var(--pblur)) saturate(1.2);
   font-size: 12px;
-  color: var(--muted);
+  color: rgba(255, 255, 255, 0.55);
   pointer-events: auto;
   cursor: pointer;
   transition:

@@ -26,7 +26,7 @@ export default function AvailabilityBadge({ id, label, hint, alternate }: { id: 
           setFocused(false);
         }
       }}
-      className={`shrink-0 rounded-sm border border-current px-1 font-type text-[0.65rem] uppercase leading-4 ${alternate ? "text-text" : ""}`}
+      className={`shrink-0 rounded-sm border px-1 font-type text-[0.65rem] uppercase leading-4 ${alternate ? "border-white/30 text-text" : "border-white/20 text-muted/75"}`}
     >{label}</span>
     {createPortal(<span
       id={id}

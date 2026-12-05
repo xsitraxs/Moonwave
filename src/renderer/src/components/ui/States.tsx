@@ -59,7 +59,7 @@ export function EmptyState({ caption, hint, icon = "disc", children }: { caption
     );
   }
   return (
-    <div className="flex flex-col items-center gap-4 py-12 text-center">
+    <div className="flex min-h-[32vh] flex-col items-center justify-center gap-4 py-12 text-center">
       <span aria-hidden="true" className="grid h-14 w-14 place-items-center rounded-full bg-white/[0.05] text-[var(--s-dim)] ring-1 ring-inset ring-white/10">
         <Icon name={icon} size={24} />
       </span>

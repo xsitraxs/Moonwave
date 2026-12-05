@@ -142,8 +142,8 @@ export default function Waveform({ track, height = 44, big = false, white = fals
       shadow = `rgba(${accentRgb}, 0.8)`;
       paintBars(played.getContext("2d")!, peaks, w, h, dpr, { color: glow, alpha: 1, halo: `rgba(${accentRgb}, ${white ? 0.25 : studio ? 0.35 : 0.45})` }, track.id, bar, gap);
       // unplayed bars are a quiet bed, not a barcode: the played part and the white playhead carry the position
-      paintBars(rest.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#8e8e98" : "#6b55c8", alpha: studio ? 0.26 : 0.55, halo: null }, track.id, bar, gap);
-      paintBars(buffered.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#b8b8c2" : "#9987dc", alpha: 0.72, halo: null }, track.id, bar, gap);
+      paintBars(rest.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#8e8e98" : "#6b55c8", alpha: studio ? 0.18 : 0.55, halo: null }, track.id, bar, gap);
+      paintBars(buffered.getContext("2d")!, peaks, w, h, dpr, { color: studio ? "#b8b8c2" : "#9987dc", alpha: studio ? 0.34 : 0.72, halo: null }, track.id, bar, gap);
       dirty = true;
     };
 

@@ -237,7 +237,7 @@ export default function Dj() {
             <h2 className="s-lbl mb-2">{t.djGenres}</h2>
             <div className="flex flex-wrap gap-2">
               {DJ_GENRES.map((genre) => (
-                <DjStartGenreButton key={genre} query={genre} name={genre} />
+                <DjStartGenreButton key={genre} query={genre} name={genre} label={genre} title={t.djStartSource(genre)} />
               ))}
             </div>
           </section>
@@ -245,7 +245,7 @@ export default function Dj() {
             <h2 className="s-lbl mb-2">{t.djMoods}</h2>
             <div className="flex flex-wrap gap-2">
               {DJ_MOODS.map((mood) => (
-                <DjStartMoodButton key={mood.id} query={mood.query} name={moodNames[mood.id]} />
+                <DjStartMoodButton key={mood.id} query={mood.query} name={moodNames[mood.id]} label={moodNames[mood.id]} title={t.djStartSource(moodNames[mood.id])} />
               ))}
             </div>
           </section>

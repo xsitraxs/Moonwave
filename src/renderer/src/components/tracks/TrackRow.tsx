@@ -170,10 +170,12 @@ function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
         >
           {track.title}
         </button>
-        <div className="flex min-w-0 items-center gap-2 text-[13px] text-muted">
-          <button type="button" tabIndex={-1} className="truncate hover:text-text hover:underline" onClick={() => go({ name: "profile", userId: track.user.id })}>
-            {track.artist}
-          </button>
+        <div className="flex min-w-0 items-center gap-2 text-[13px] text-muted empty:hidden">
+          {track.artist && (
+            <button type="button" tabIndex={-1} className="truncate hover:text-text hover:underline" onClick={() => go({ name: "profile", userId: track.user.id })}>
+              {track.artist}
+            </button>
+          )}
           {badge && <AvailabilityBadge id={hintId} label={badge} hint={hint} alternate={!!alt} />}
         </div>
       </div>
