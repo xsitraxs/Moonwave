@@ -274,10 +274,10 @@ function Grid({ tab, q, onOpen }: { tab: WsSort | "mine"; q: string; onOpen: (id
     queryKey: ["ws", tab, q],
     queryFn: ({ pageParam }) => call("ws:list", tab === "mine" ? "new" : tab, pageParam, q, tab === "mine"),
     initialPageParam: 0,
-    getNextPageParam: (last, all) => (last.more ? all.length : undefined),
+    getNextPageParam: (last, all) => (last?.more ? all.length : undefined),
     staleTime: 60_000,
   });
-  const themes = query.data?.pages.flatMap((p) => p.themes) ?? [];
+  const themes = query.data?.pages.flatMap((p) => p?.themes ?? []) ?? [];
   if (query.isPending) return <Loading />;
   if (query.isError && !themes.length) return <ErrorState error={query.error} onRetry={() => void query.refetch()} />;
   if (!themes.length) return <EmptyState caption={tab === "mine" ? t.noOwnThemes : q ? t.nothingFound : t.noThemes} />;

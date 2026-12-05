@@ -144,6 +144,10 @@ function SearchBox() {
       </div>
       {showPanel && (
         <div className="s-search-panel s-pop s-glass" role="group" aria-label={t.search}>
+          <div className="mx-2 mb-1.5 mt-0.5 flex items-start gap-1.5 rounded-[var(--r2)] bg-white/[0.04] px-2.5 py-1.5 text-[11.5px] leading-snug text-muted">
+            <Icon name="link" size={12} className="mt-0.5 shrink-0 text-[var(--accent)]" />
+            <span className="min-w-0">{t.searchLinkHint}</span>
+          </div>
           {history.length > 0 && (
             <>
               <div className="s-lbl mx-2 mb-1.5 mt-1">{t.recentSearches}</div>
@@ -242,6 +246,7 @@ export default function StudioTitleBar() {
   const social = useSocial((s) => !!s.status?.available);
   const unread = useSocial((s) => unreadTotal(s.unread) + (s.friends?.incoming.length ?? 0));
   const setHotkeysOpen = useUi((s) => s.setHotkeysOpen);
+  const setCommandPaletteOpen = useUi((s) => s.setCommandPaletteOpen);
   return (
     <header className="s-tb">
       <div className="s-brand">
@@ -259,7 +264,19 @@ export default function StudioTitleBar() {
       <SearchBox />
       <div className="ml-auto flex h-full items-center gap-1.5">
         <Status />
-        <button type="button" className="s-ib s-glass !h-[30px] !w-[30px]" onClick={() => setHotkeysOpen(true)} aria-label={t.hotkeysTitle} title={`${t.hotkeysTitle} (?)`}>
+        <button
+          type="button"
+          className="s-glass inline-flex h-[30px] items-center gap-1.5 rounded-[var(--r2)] px-2.5 text-[12px] font-medium text-muted transition-colors motion-color hover:border-[var(--s-line2)] hover:text-text"
+          onClick={() => setCommandPaletteOpen(true)}
+          aria-label={t.hkCommandPalette}
+          title={`${t.hkCommandPalette} (Ctrl+P)`}
+          data-command-palette-trigger
+        >
+          <Icon name="sparkle" size={14} className="shrink-0 text-[var(--accent)]" />
+          <span className="max-[960px]:hidden">{t.commandPaletteShort}</span>
+          <kbd className="s-kbd max-[780px]:hidden">Ctrl P</kbd>
+        </button>
+        <button type="button" className="s-ib s-glass !h-[30px] !w-[30px]" onClick={() => setHotkeysOpen(true)} aria-label={t.helpCenterTitle} title={`${t.helpCenterTitle} (?)`}>
           <span aria-hidden="true" className="text-[13px] font-semibold">
             ?
           </span>

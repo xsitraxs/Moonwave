@@ -7,6 +7,7 @@ import { enterFast, exit } from "@/lib/motion";
 import { call } from "@/lib/sky";
 import { useNav } from "@/state/nav";
 import { useSettings } from "@/state/settings";
+import { useSocial } from "@/state/social";
 import { useUi } from "@/state/ui";
 import { setViewValue } from "@/state/viewState";
 import Icon from "../ui/Icon";
@@ -51,10 +52,19 @@ export default function AppearancePopover() {
   const look = useSettings((s) => s.prefs.look);
   const saver = useSettings((s) => s.prefs.memorySaver);
   const setPref = useSettings((s) => s.setPref);
+  const social = useSocial((s) => !!s.status?.available);
+  const collapsed = useUi((s) => s.sidebarCollapsed);
+  const closeFull = useUi((s) => s.closeFull);
   const open = useNav((s) => s.open);
   const toast = useUi((s) => s.showToast);
   const box = useRef<HTMLDivElement>(null);
   const set = (patch: Partial<Look>) => setPref("look", { ...useSettings.getState().prefs.look, ...patch });
+
+  const openTarget = (fn: () => void) => {
+    close(null);
+    if (useUi.getState().fullOpen) closeFull();
+    fn();
+  };
 
   useEffect(() => {
     if (!where) return;
@@ -96,8 +106,12 @@ export default function AppearancePopover() {
           initial={{ opacity: 0, y: 4 }}
           animate={{ opacity: 1, y: 0, transition: enterFast() }}
           exit={{ opacity: 0, y: 4, transition: exit() }}
-          className="s-pop s-glass w-[312px]"
-          style={where === "side" ? { left: 240, bottom: 100 } : { right: 14, bottom: 58 }}
+          className="s-pop s-glass w-[356px] max-w-[calc(100vw-24px)] overflow-y-auto"
+          style={
+            where === "side"
+              ? { left: collapsed ? 76 : 240, bottom: 100, maxHeight: "calc(100vh - 158px)" }
+              : { right: 14, bottom: 58, maxHeight: "calc(100vh - 116px)" }
+          }
           data-keys-own
         >
           <div className="mx-2 mb-2.5 mt-1 flex items-center">
@@ -107,16 +121,32 @@ export default function AppearancePopover() {
           <div className="s-lbl mx-2 mb-1.5">{t.background}</div>
           <div className="s-seg mx-2 mb-1">
             {kinds.map(([k, label]) => (
-              <button key={k} type="button" className={`flex-1 ${look.bg === k ? "on" : ""}`} onClick={() => (k === "file" && !look.bgFile ? void pick() : set({ bg: k }))}>
+              <button key={k} type="button" className={`flex-1 whitespace-nowrap ${look.bg === k ? "on" : ""}`} onClick={() => set({ bg: k })}>
                 {label}
               </button>
             ))}
           </div>
           {look.bg === "file" && (
-            <button type="button" onClick={() => void pick()} className="mx-2 mt-1 flex items-center gap-1.5 text-[12px] text-muted hover:text-text">
-              <Icon name="image" size={13} />
-              {t.bgChoose}
-            </button>
+            <div className="mx-2 mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[12px]">
+              <button type="button" onClick={() => void pick()} className="flex items-center gap-1.5 text-muted hover:text-text">
+                <Icon name="image" size={13} />
+                {t.bgChoose}
+              </button>
+              <button
+                type="button"
+                onClick={() =>
+                  openTarget(() => {
+                    setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "look");
+                    setViewValue(JSON.stringify({ name: "settings" }), "settings:steam", true);
+                    open("settings", { name: "settings" });
+                  })
+                }
+                className="flex items-center gap-1 text-[var(--accent)] hover:underline"
+              >
+                <Icon name="link" size={12} />
+                {t.steamBgQuick}
+              </button>
+            </div>
           )}
           <Knob label={t.blur} value={look.bgBlur} min={0} max={40} unit="px" onChange={(v) => set({ bgBlur: v })} />
           <Knob label={t.dim} value={look.bgDim} min={0} max={100} unit="%" onChange={(v) => set({ bgDim: v })} />
@@ -146,19 +176,42 @@ export default function AppearancePopover() {
             </button>
             <Swatches />
           </div>
-          <div className="mt-1.5 flex items-center justify-between border-t border-[var(--s-line)] px-2 pt-2 text-[12px] text-[var(--s-dim)]">
+          <div className="mt-1.5 flex flex-wrap items-center justify-between gap-2 border-t border-[var(--s-line)] px-2 pt-2 text-[12px] text-[var(--s-dim)]">
             <button
               type="button"
               className="hover:text-text"
-              onClick={() => {
-                close(null);
-                // straight to the Appearance tab
-                setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "look");
-                open("settings", { name: "settings" });
-              }}
+              onClick={() =>
+                openTarget(() => {
+                  setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "look");
+                  open("settings", { name: "settings" });
+                })
+              }
             >
               {t.allSettings} →
             </button>
+            {social ? (
+              <button
+                type="button"
+                className="text-[var(--accent)] hover:underline"
+                onClick={() => openTarget(() => open("workshop", { name: "workshop" }))}
+              >
+                {t.workshopOpen} →
+              </button>
+            ) : (
+              <button
+                type="button"
+                className="hover:text-text"
+                onClick={() =>
+                  openTarget(() => {
+                    setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "look");
+                    setViewValue(JSON.stringify({ name: "settings" }), "settings:steam", true);
+                    open("settings", { name: "settings" });
+                  })
+                }
+              >
+                {t.steamBgQuick}
+              </button>
+            )}
           </div>
         </motion.div>
       )}

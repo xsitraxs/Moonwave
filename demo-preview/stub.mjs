@@ -40,6 +40,7 @@ const demoLyrics = {
 // scripts only, an inline script would be refused
 const stub = `const TRACK = ${JSON.stringify(track)};
 const LYRICS = ${JSON.stringify(demoLyrics)};
+let customLyrics = null;
 const page = (items) => ({ items, next: null });
 const empty = page([]);
 const routes = {
@@ -48,10 +49,19 @@ const routes = {
   "app:info": () => ({ version: "2.6.1 (демо)", portable: false, packaged: false, logsDir: "/tmp", builtinProxy: false, proxyRoute: null, memorySaver: false, secretsPersist: true, graphics: { gpuCompositing: "enabled", webgl: "enabled" }, demo: true }),
   "auth:status": () => ({ mode: "public", user: null }),
   "quality:apply": () => null,
-  "lyrics:get": () => LYRICS,
+  "lyrics:get": () => customLyrics ?? LYRICS,
   "lyrics:search": () => [],
   "lyrics:pick": () => LYRICS,
-  "lyrics:setOwn": () => null,
+  "lyrics:setOwn": (req, words) => {
+    if (!words) { customLyrics = null; return LYRICS; }
+    const lrc = [];
+    for (const line of String(words).split(/\\r?\\n/)) {
+      const m = /^\\[(\\d+):(\\d+(?:\\.\\d+)?)\\]\\s*(.*)$/.exec(line.trim());
+      if (m) lrc.push({ t: Number(m[1]) * 60 + Number(m[2]), text: m[3] });
+    }
+    customLyrics = { id: 0, artist: req?.artist || TRACK.artist, title: req?.title || TRACK.title, synced: lrc.length ? lrc : null, plain: String(words), instrumental: false, source: "own" };
+    return customLyrics;
+  },
   "lyrics:suggestion": () => "",
   "lyrics:suggest": () => "pending",
   "lyricsSync:status": () => ({ name: "base", model: "missing", progress: 0, error: "", sizeMb: 145, busy: false }),
@@ -89,8 +99,10 @@ const routes = {
   "social:poll": () => ({ messages: [], unread: {}, states: {}, now: {}, arrived: [], invites: [] }),
   "social:seen": () => null,
   "social:send": () => ({ id: 1 }),
-  "ws:list": () => [],
+  "ws:list": () => ({ themes: [], more: false }),
   "ws:get": () => null,
+  "ws:moderator": () => false,
+  "ws:reports": () => [],
   "backup:status": () => ({ available: false, key: null, at: null, error: null }),
   "update:check": () => ({ state: "idle" }),
   "hotkeys:suspend": () => null,
@@ -124,6 +136,7 @@ window.sky = {
 const open = () => {
   const sc = window.__sc;
   if (!sc) return setTimeout(open, 150);
+  if (location.hash === "#notrack") return;
   try {
     sc.player.playFrom([TRACK], 0, { kind: "static" });
     sc.useUi.getState().openFull();

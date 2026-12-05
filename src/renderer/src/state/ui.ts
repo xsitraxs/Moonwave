@@ -53,9 +53,10 @@ interface UiStore {
   /** studio: the sidebar collapsed to icons only (remembered on this PC) */
   sidebarCollapsed: boolean;
   toggleSidebar(): void;
-  /** the keyboard shortcuts cheat sheet */
+  /** the keyboard shortcuts / help center modal */
   hotkeysOpen: boolean;
-  setHotkeysOpen(open: boolean): void;
+  hotkeysTab: "features" | "hotkeys";
+  setHotkeysOpen(open: boolean, tab?: "features" | "hotkeys"): void;
   /** quick command palette (Ctrl+P) */
   commandPaletteOpen: boolean;
   setCommandPaletteOpen(open: boolean): void;
@@ -190,7 +191,12 @@ export const useUi = create<UiStore>((set, get) => ({
       return { sidebarCollapsed: !s.sidebarCollapsed };
     }),
   hotkeysOpen: false,
-  setHotkeysOpen: (hotkeysOpen) => set({ hotkeysOpen }),
+  hotkeysTab: "features",
+  setHotkeysOpen: (hotkeysOpen, tab) =>
+    set((s) => ({
+      hotkeysOpen,
+      hotkeysTab: tab ?? (hotkeysOpen ? "features" : s.hotkeysTab),
+    })),
   commandPaletteOpen: false,
   setCommandPaletteOpen: (commandPaletteOpen) => set({ commandPaletteOpen }),
   miniPlayer: false,

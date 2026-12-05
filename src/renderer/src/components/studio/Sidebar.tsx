@@ -111,8 +111,6 @@ function Me() {
   const t = useT();
   const status = useAuth((s) => s.status);
   const code = useSocial((s) => s.status?.profile?.code);
-  const appearance = useUi((s) => s.appearance);
-  const setAppearance = useUi((s) => s.setAppearance);
   const open = useNav((s) => s.open);
   const user = status?.mode === "session" ? status.user : null;
   if (!user) {
@@ -121,17 +119,6 @@ function Me() {
         <button type="button" onClick={() => open("signin", { name: "signin" })} className="s-signin" aria-label={t.signIn}>
           <Icon name="user" size={18} />
           <span className="lbl">{t.signIn}</span>
-        </button>
-        <button
-          type="button"
-          className={`s-ib !h-8 !w-8 ${appearance === "side" ? "on" : ""}`}
-          onClick={() => setAppearance(appearance === "side" ? null : "side")}
-          aria-label={t.secAppearance}
-          title={t.secAppearance}
-          aria-expanded={appearance === "side"}
-          data-appearance-toggle
-        >
-          <Icon name="image" size={20} />
         </button>
       </div>
     );
@@ -152,17 +139,6 @@ function Me() {
           <span className="s block truncate">{code ?? "SoundCloud"}</span>
         </span>
       </button>
-      <button
-        type="button"
-        className={`s-ib !h-8 !w-8 ${appearance === "side" ? "on" : ""}`}
-        onClick={() => setAppearance(appearance === "side" ? null : "side")}
-        aria-label={t.secAppearance}
-        title={t.secAppearance}
-        aria-expanded={appearance === "side"}
-        data-appearance-toggle
-      >
-        <Icon name="image" size={20} />
-      </button>
     </div>
   );
 }
@@ -179,6 +155,8 @@ export default function StudioSidebar() {
   const unread = useSocial((s) => unreadTotal(s.unread) + (s.friends?.incoming.length ?? 0));
   const update = useSystem((s) => s.update);
   const open = useNav((s) => s.open);
+  const appearance = useUi((s) => s.appearance);
+  const setAppearance = useUi((s) => s.setAppearance);
   const collapsed = useUi((s) => s.sidebarCollapsed);
   const toggleSidebar = useUi((s) => s.toggleSidebar);
 
@@ -221,6 +199,9 @@ export default function StudioSidebar() {
         <Nav section="playlists" route={{ name: "playlists" }} icon="list" count={user?.playlistCount}>
           {t.playlists}
         </Nav>
+        <Nav section="import" route={{ name: "import" }} icon="copy">
+          {t.importPlaylistsNav}
+        </Nav>
         <Nav section="albums" route={{ name: "albums" }} icon="disc">
           {t.albums}
         </Nav>
@@ -248,7 +229,19 @@ export default function StudioSidebar() {
           </button>
         )}
         <div className="pt-2">
-          <div className="mb-2">
+          <button
+            type="button"
+            className={`s-nav ${appearance === "side" ? "on" : ""}`}
+            onClick={() => setAppearance(appearance === "side" ? null : "side")}
+            aria-label={t.secAppearance}
+            title={t.secAppearance}
+            aria-expanded={appearance === "side"}
+            data-appearance-toggle
+          >
+            <Icon name="image" size={20} className="text-[var(--accent)]" />
+            <span className="lbl truncate">{t.appearanceQuick}</span>
+          </button>
+          <div className="mb-1">
             <Nav section="settings" route={{ name: "settings" }} icon="settings">
               {t.settings}
             </Nav>

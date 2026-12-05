@@ -138,7 +138,8 @@ export default function Dj() {
 
   return (
     <Screen label={t.dj}>
-      <ScreenTitle meta={t.djTagline}>{t.dj}</ScreenTitle>
+      <ScreenTitle>{t.dj}</ScreenTitle>
+      <p className="-mt-2 mb-5 max-w-2xl text-sm text-muted">{t.djTagline}</p>
 
       <section aria-label={t.dj} className="mb-6 flex flex-wrap items-center gap-x-4 gap-y-3">
         <DjToggle primary />

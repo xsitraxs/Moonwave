@@ -12,6 +12,7 @@ import { useRoom, useRoomSheet } from "@/state/room";
 import { useSettings } from "@/state/settings";
 import { useSocial } from "@/state/social";
 import { useUi } from "@/state/ui";
+import { setViewValue } from "@/state/viewState";
 import CoverRing from "../player/CoverRing";
 import SleepTimer from "../player/SleepTimer";
 import TrackTitle from "../player/TrackTitle";
@@ -23,6 +24,7 @@ const STATIC = { kind: "static" } as const;
 function Btn({
   icon,
   label,
+  tip,
   on = false,
   onClick,
   size = 20,
@@ -35,6 +37,7 @@ function Btn({
 }: {
   icon: IconName;
   label: string;
+  tip?: string;
   on?: boolean;
   onClick: () => void;
   size?: number;
@@ -51,13 +54,15 @@ function Btn({
       type="button"
       className={`s-ib s-tip ${alignClass} !h-9 !w-9 ${on ? "on" : ""}`}
       aria-label={label}
-      data-tip={label}
-      aria-pressed={alwaysPressed ? on : on || undefined}
+      data-tip={tip ?? label}
+      aria-pressed={expanded !== undefined ? undefined : alwaysPressed ? on : on || undefined}
       aria-expanded={expanded}
       aria-controls={controls}
+      aria-disabled={disabled || undefined}
       data-queue-toggle={queueToggle ? "" : undefined}
-      onClick={onClick}
-      disabled={disabled}
+      onClick={() => {
+        if (!disabled) onClick();
+      }}
     >
       <Icon name={icon} size={size} />
       {on && <span aria-hidden="true" className="absolute bottom-0.5 h-[3px] w-[3px] rounded-full bg-[var(--accent)]" />}
@@ -82,7 +87,7 @@ function Like({ track }: { track: Track }) {
       }}
       aria-pressed={liked}
       aria-label={liked ? t.unlike : t.like}
-      data-tip={liked ? t.unlike : t.like}
+      data-tip={liked ? t.tipUnlike : t.tipLike}
       className={`s-tip grid h-9 w-9 shrink-0 place-items-center rounded-md transition-colors motion-color ${liked ? "text-[var(--accent)]" : "text-muted hover:text-text"}`}
     >
       <span key={pop} className={pop ? "s-like-pop grid place-items-center" : "grid place-items-center"}>
@@ -101,7 +106,7 @@ function AddTo({ track }: { track: Track }) {
       type="button"
       onClick={() => openPicker(track)}
       aria-label={t.addToPlaylist}
-      data-tip={t.addToPlaylist}
+      data-tip={t.tipAddToPlaylist}
       className="s-tip grid h-9 w-9 shrink-0 place-items-center rounded-md text-muted transition-colors motion-color hover:text-text"
     >
       <Icon name="playlistAdd" size={20} />
@@ -133,11 +138,14 @@ const Remaining = memo(function Remaining({ totalMs }: { totalMs: number }) {
   );
 });
 
-/** Where the sound goes: the system default or one of the audio outputs. */
+/** Where the sound goes: the system default or one of the audio outputs, plus quick access to the 10-band EQ. */
 function Device() {
   const t = useT();
   const current = useSettings((s) => s.prefs.outputDevice);
+  const eqEnabled = useSettings((s) => s.prefs.eq.enabled);
+  const eqPreset = useSettings((s) => s.prefs.eq.preset);
   const setPref = useSettings((s) => s.setPref);
+  const openScreen = useNav((s) => s.open);
   const [open, setOpen] = useState(false);
   const [devices, setDevices] = useState<MediaDeviceInfo[]>([]);
   const box = useRef<HTMLDivElement>(null);
@@ -154,9 +162,32 @@ function Device() {
     };
   }, [open]);
   const options = [{ id: "", label: t.systemDefault }, ...devices.map((d, i) => ({ id: d.deviceId, label: d.label || `${t.outputDevice} ${i + 1}` }))];
+  const openEq = () => {
+    setOpen(false);
+    setViewValue(JSON.stringify({ name: "settings" }), "settings:tab", "playback");
+    openScreen("settings", { name: "settings" });
+  };
   return (
-    <div ref={box} className="relative">
-      <Btn icon="device" label={t.outputDevice} on={!!current} onClick={() => setOpen((o) => !o)} />
+    <div ref={box} className="relative flex items-center gap-0.5">
+      <Btn
+        icon="device"
+        label={t.outputDevice}
+        tip={eqEnabled ? `${t.tipOutputDevice} · ${t.eqActiveShort} (${t.presets[eqPreset] ?? eqPreset})` : t.tipOutputDevice}
+        on={!!current || eqEnabled}
+        expanded={open}
+        onClick={() => setOpen((o) => !o)}
+      />
+      {eqEnabled && (
+        <button
+          type="button"
+          onClick={openEq}
+          aria-label={`${t.eqOpenSettings} (${t.presets[eqPreset] ?? eqPreset})`}
+          data-tip={`${t.eqOpenSettings}: ${t.presets[eqPreset] ?? eqPreset}`}
+          className="s-tag s-tip !ml-0 border-[var(--accent)]/50 text-[var(--accent)] hover:border-[var(--accent)]"
+        >
+          EQ
+        </button>
+      )}
       {open && (
         <div className="s-pop s-glass !absolute bottom-11 right-0 w-72">
           <div className="s-lbl mx-2 mb-1.5 mt-1">{t.outputDevice}</div>
@@ -174,6 +205,17 @@ function Device() {
               {o.id === current && <Icon name="check" size={16} />}
             </button>
           ))}
+          <div className="mt-1.5 border-t border-[var(--s-line)] pt-1.5">
+            <button type="button" onClick={openEq} className="s-opt justify-between">
+              <span className="flex min-w-0 items-center gap-2">
+                <Icon name="wave" size={15} className={eqEnabled ? "text-[var(--accent)]" : "text-muted"} />
+                <span className="truncate">{t.eqOpenSettings}</span>
+              </span>
+              <span className={`shrink-0 text-[11px] font-medium ${eqEnabled ? "text-[var(--accent)]" : "text-[var(--s-dim)]"}`}>
+                {eqEnabled ? (t.presets[eqPreset] ?? t.eqActiveShort) : t.off} →
+              </span>
+            </button>
+          </div>
         </div>
       )}
     </div>
@@ -202,9 +244,10 @@ function AltUpload() {
       disabled={busy}
       aria-label={t.tryAnother}
       data-tip={t.tryAnother}
-      className="s-tag s-tip s-tip-start !ml-0 shrink-0 transition-colors motion-color hover:border-[var(--accent)] hover:text-text disabled:opacity-60"
+      className="s-tag s-tip s-tip-start !ml-0 inline-flex shrink-0 items-center gap-1 transition-colors motion-color hover:border-[var(--accent)] hover:text-text disabled:opacity-60"
     >
-      {t.altUpload}
+      <span>{t.altUpload}</span>
+      <Icon name="repeat" size={10} className="opacity-80" />
     </button>
   );
 }
@@ -217,7 +260,7 @@ function Volume() {
   const shown = muted ? 0 : volume;
   return (
     <div className="group/volume relative flex items-center gap-1">
-      <Btn icon={muted || volume === 0 ? "mute" : "volume"} label={muted ? t.unmute : t.mute} onClick={player.toggleMute} />
+      <Btn icon={muted || volume === 0 ? "mute" : "volume"} label={muted ? t.unmute : t.mute} tip={muted ? t.tipUnmute : t.tipMute} onClick={player.toggleMute} />
       <input
         type="range"
         min={0}
@@ -333,20 +376,46 @@ export default function StudioPlayerBar() {
       <div className="s-player-transport flex min-w-0 flex-col items-center gap-1">
         <div className="flex items-center gap-[18px]">
           {/* in a listening room: no shuffle or repeat (the host's queue), tracks changed by the host only */}
-          <Btn icon="shuffle" label={t.shuffle} on={shuffle && !inRoom} onClick={player.toggleShuffle} disabled={!track || inRoom} />
-          <Btn icon="prev" label={`${t.previous} (${hotkeys.previous || "—"})`} onClick={player.prev} disabled={!track || roomMember} />
+          <Btn
+            icon="shuffle"
+            label={t.shuffle}
+            tip={!track ? t.tipPlayDisabled : inRoom ? t.tipShuffleRoom : t.tipShuffle}
+            on={shuffle && !inRoom}
+            onClick={player.toggleShuffle}
+            disabled={!track || inRoom}
+          />
+          <Btn
+            icon="prev"
+            label={`${t.previous} (${hotkeys.previous || "—"})`}
+            tip={!track ? t.tipPlayDisabled : roomMember ? t.tipRoomHostOnly : `${t.previous} (${hotkeys.previous || "—"})`}
+            onClick={player.prev}
+            disabled={!track || roomMember}
+          />
           <button
             type="button"
-            onClick={playOrResume}
-            disabled={!displayTrack}
+            onClick={() => displayTrack && playOrResume()}
+            aria-disabled={!displayTrack || undefined}
             aria-label={active ? t.pause : t.play}
-            data-tip={`${active ? t.pause : t.play} (${hotkeys.playPause || "Space"})`}
+            data-tip={!displayTrack ? t.tipPlayDisabled : `${active ? t.pause : t.play} (${hotkeys.playPause || "Space"})`}
             className="s-pp s-tip h-[34px] w-[34px]"
           >
             <Icon name={active ? "pause" : "play"} size={20} />
           </button>
-          <Btn icon="next" label={`${t.next} (${hotkeys.next || "—"})`} onClick={player.next} disabled={!track || roomMember} />
-          <Btn icon={repeat === "one" ? "repeatOne" : "repeat"} label={repeatLabel} on={repeat !== "off" && !inRoom} onClick={player.cycleRepeat} disabled={!track || inRoom} />
+          <Btn
+            icon="next"
+            label={`${t.next} (${hotkeys.next || "—"})`}
+            tip={!track ? t.tipPlayDisabled : roomMember ? t.tipRoomHostOnly : `${t.next} (${hotkeys.next || "—"})`}
+            onClick={player.next}
+            disabled={!track || roomMember}
+          />
+          <Btn
+            icon={repeat === "one" ? "repeatOne" : "repeat"}
+            label={repeatLabel}
+            tip={!track ? t.tipPlayDisabled : inRoom ? t.tipRepeatRoom : repeatLabel}
+            on={repeat !== "off" && !inRoom}
+            onClick={player.cycleRepeat}
+            disabled={!track || inRoom}
+          />
         </div>
         <div className={`flex w-full max-w-[560px] items-center gap-2.5 ${isIdleLast ? "opacity-65" : ""}`}>
           {track ? <Elapsed /> : <span className="min-w-10 shrink-0 text-right text-[12px] tabular-nums text-[var(--s-dim)]">{duration(savedPos * 1000)}</span>}
@@ -375,24 +444,32 @@ export default function StudioPlayerBar() {
           {(rooms || (canSend && track && !isLocalTrack(track.id))) && (
             <>
               <div className="s-player-group">
-                {canSend && track && !isLocalTrack(track.id) && <Btn icon="send" label={t.sendToFriends} onClick={() => openSend(track)} />}
-                {rooms && <Btn icon="users" label={t.listenTogether} on={inRoom} onClick={() => (inRoom ? !sideQueue && openSideQueue() : useRoomSheet.setState({ open: true }))} />}
+                {canSend && track && !isLocalTrack(track.id) && <Btn icon="send" label={t.sendToFriends} tip={t.tipSendToFriends} onClick={() => openSend(track)} />}
+                {rooms && <Btn icon="users" label={t.listenTogether} tip={inRoom ? t.tipRoomOpen : t.tipListenTogether} on={inRoom} onClick={() => (inRoom ? !sideQueue && openSideQueue() : useRoomSheet.setState({ open: true }))} />}
               </div>
               <span className="s-player-sep" aria-hidden="true" />
             </>
           )}
           <div className="s-player-group">
-            <Btn icon="dj" label={!track ? t.djNeedTrack : djActive ? t.djStop : t.djStart} on={djActive} disabled={!track || inRoom} onClick={() => (djActive ? dj.stop() : dj.start())} />
+            <Btn
+              icon="dj"
+              label={!track ? t.djNeedTrack : djActive ? t.djStop : t.djStart}
+              tip={!track ? t.tipDjNeedTrack : inRoom ? t.tipDjRoom : djActive ? t.tipDjStop : t.tipDjStart}
+              on={djActive}
+              disabled={!track || inRoom}
+              onClick={() => (djActive ? dj.stop() : dj.start())}
+            />
             <Btn
               icon="lyrics"
               label={t.lyrics}
+              tip={!track ? t.tipLyricsNeedTrack : `${t.tipLyrics} (1)`}
               disabled={!track}
               onClick={() => {
                 setFullTab("lyrics");
                 openFull();
               }}
             />
-            <Btn icon="queue" label={t.queue} on={sideQueue} alwaysPressed expanded={sideQueue} controls="studio-queue" queueToggle onClick={toggleSideQueue} />
+            <Btn icon="queue" label={t.queue} tip={`${t.tipQueue} (2)`} on={sideQueue} alwaysPressed expanded={sideQueue} controls="studio-queue" queueToggle onClick={toggleSideQueue} />
           </div>
           <span className="s-player-sep" aria-hidden="true" />
           <div className="s-player-group">
@@ -402,8 +479,8 @@ export default function StudioPlayerBar() {
           </div>
           <span className="s-player-sep" aria-hidden="true" />
           <div className="s-player-group">
-            <Btn icon="pip" label={t.miniPlayer} onClick={() => void setMiniPlayer(true)} />
-            <Btn icon="expand" label={t.fullPlayer} tipAlign="end" onClick={openFull} disabled={!track} />
+            <Btn icon="pip" label={t.miniPlayer} tip={t.tipMiniPlayer} tipAlign="end" onClick={() => void setMiniPlayer(true)} />
+            <Btn icon="expand" label={t.fullPlayer} tip={!track ? t.tipFullNeedTrack : t.tipFullPlayer} tipAlign="end" onClick={openFull} disabled={!track} />
           </div>
         </div>
       </div>
