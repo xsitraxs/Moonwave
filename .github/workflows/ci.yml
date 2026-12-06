@@ -71,6 +71,42 @@ jobs:
             exit "$ec"
           fi
 
+      # The optional Rust addon is what the release ships, so the same job that runs the unit tests builds it first:
+      # with the binary present, src/main/lyrics-sync/native.test.ts and worker-native.test.ts compare the native and
+      # JavaScript paths instead of skipping (they skip only when no binary is built). Cargo's registry and target
+      # are cached per lockfile, and rustup/cargo are preinstalled on the runner (no third-party Rust action).
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/moonwave-sync/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/moonwave-sync/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-
+
+      - name: Build and smoke-check the native lyrics-sync addon
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          cargo test --locked --manifest-path native/moonwave-sync/Cargo.toml
+          npm run build:native
+          node --input-type=module -e '
+          import { existsSync } from "node:fs";
+          const file = `native/moonwave-sync/moonwave-sync.${process.platform}-${process.arch}.node`;
+          if (!existsSync(file)) { console.error(`missing ${file} — build:native did not produce it`); process.exit(1); }
+          const { loadNativeSync } = await import("./src/main/lyrics-sync/native-sync.ts");
+          const native = loadNativeSync();
+          if (!native || typeof native.extractWindowTiming !== "function" || typeof native.whisperMelSpectrogram !== "function") {
+            console.error(`${file} exists, but loadNativeSync() did not return the addon`);
+            process.exit(1);
+          }
+          console.log(`native addon ok: ${file} (extractWindowTiming + whisperMelSpectrogram)`);
+          '
+
       - name: Tests (unit, incl. the link and update-repository guards)
         run: npm test
 
@@ -278,7 +314,7 @@ jobs:
       # the tail of the log (stack frames stripped, credentials scrubbed) goes into the check-run as an annotation.
       # macOS packages two architectures as dmg + zip and then deep-verifies both .app bundles. That takes ~25 min
       # on the shared arm64 runners (the step's old 25-minute limit killed a good build 1 minute from the end), so give
-      # it room under the job's 45-minute cap. mac.compression=normal in package.json keeps the actual work shorter.
+      # it room under the job's own cap. mac.compression=normal in package.json keeps the actual work shorter.
       - name: Package and verify the update metadata
         shell: bash
         timeout-minutes: 40

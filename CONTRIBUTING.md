@@ -46,6 +46,11 @@ npm install
 | `npm run typecheck:server` | типы сервера |
 | `npm run lint` | ESLint |
 | `npm run build` | `typecheck` + сборка в `out/` |
+| `npm run build:native` | необязательный Rust-аддон синхронизации текстов (нужен Rust 1.88+; без него работает JS) |
+
+Сборка аддона необязательна: `npm test` и `npm run build` работают и без Rust, а нативные тесты
+(`src/main/lyrics-sync/native.test.ts`, `worker-native.test.ts`) в этом случае пропускаются. CI собирает аддон до
+тестов, чтобы они действительно выполнялись.
 
 Сервер отдельно:
 
@@ -154,6 +159,11 @@ npm install
 | `npm run typecheck:server` | the server's types |
 | `npm run lint` | ESLint |
 | `npm run build` | `typecheck` plus an electron-vite build into `out/` |
+| `npm run build:native` | the optional Rust lyrics-sync addon (needs Rust 1.88+; without it the JS path runs) |
+
+The addon build is optional: `npm test` and `npm run build` work without Rust, and the native tests
+(`src/main/lyrics-sync/native.test.ts`, `worker-native.test.ts`) skip themselves when no binary was built. CI builds
+the addon before the tests so that they actually run.
 
 The server on its own:
 

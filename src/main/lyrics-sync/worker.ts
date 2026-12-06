@@ -2,7 +2,7 @@ import { AutoProcessor, AutoTokenizer, env, Tensor, WhisperForConditionalGenerat
 import { availableParallelism, constants, cpus, setPriority } from "node:os";
 import { align, heardTimes, languageOf, SAMPLE_RATE, type Model, type WindowResult } from "./align";
 import { tokenTimes, type Attention } from "./timing";
-import { loadNativeSync, nativeMelConfig } from "./native-sync";
+import { loadNativeSync, nativeMelConfig, type NativeMelConfig } from "./native-sync";
 
 /**
  * The words-to-song worker (an Electron utility process, started for the job and closed when idle): Whisper (base, or small in the accurate mode) on
@@ -49,7 +49,7 @@ export interface Job {
   times?: number[];
 }
 export type Reply =
-  | { id: number; ok: true; alignment?: Awaited<ReturnType<typeof align>>; heard?: Awaited<ReturnType<typeof heardTimes>>; language: string; ms: number }
+  | { id: number; ok: true; alignment?: Awaited<ReturnType<typeof align>>; heard?: Awaited<ReturnType<typeof heardTimes>>; language: string; ms: number; nativeError?: string }
   | { id: number; ok: false; error: string };
 
 interface Whisper {
@@ -93,6 +93,49 @@ function logProb(logits: Float32Array, row: number, vocab: number, token: number
   return logits[off + token]! - max - Math.log(sum);
 }
 
+/** The pure-JS timing and certainties for one window: the fallback whenever the optional addon is skipped or fails. */
+function jsTiming(cross: Attention[], heads: number[][], text: number[], frames: number, base: number, filterWidth: number, logits: Float32Array, vocab: number): WindowResult {
+  const times = tokenTimes(cross, heads, frames, base, filterWidth);
+  return {
+    starts: text.map((_, j) => times[base + j]!),
+    end: times[base + text.length]!,
+    p: text.map((token, j) => Math.exp(logProb(logits, base + j, vocab, token))),
+  };
+}
+
+/**
+ * Said once per worker: a failed native call is expected to be rare, and the JS path then does the rest of the job.
+ * The message also rides on the next reply — the worker's console is not captured by main, and this belongs in the
+ * app's log (Settings → Diagnostics → Open logs) rather than nowhere.
+ */
+let nativeFailure: string | null = null;
+let nativeFailureSent = false;
+function reportNativeFailure(error: unknown): void {
+  const text = (error instanceof Error ? error.message : String(error)).slice(0, 300);
+  if (nativeFailure !== null) return;
+  nativeFailure = text;
+  console.error(`lyrics sync: native addon failed (${text}); using the JavaScript path`);
+}
+/** The one report for this worker's first failure, or undefined once it has been sent (or nothing failed). */
+function takeNativeFailure(): string | undefined {
+  if (nativeFailure === null || nativeFailureSent) return undefined;
+  nativeFailureSent = true;
+  return nativeFailure;
+}
+
+/**
+ * The processor's own work, on the native path: the mel features for the encoder. Falls back to the JavaScript
+ * feature extractor when the addon throws, so an incompatible binary costs speed, never the job.
+ */
+async function nativeFeatures(w: Whisper, window: Float32Array, mel: NativeMelConfig): Promise<Tensor> {
+  try {
+    return new Tensor("float32", loadNativeSync()!.whisperMelSpectrogram(window, mel.filters, mel.nFft, mel.hopLength), [1, 80, 3000]);
+  } catch (err) {
+    reportNativeFailure(err);
+    return ((await w.processor(window)) as { input_features: Tensor }).input_features;
+  }
+}
+
 async function run(w: Whisper, job: Job, pcm: Float32Array) {
   const gc = w.model.generation_config as unknown as GenerationConfig;
   const native = loadNativeSync();
@@ -110,9 +153,7 @@ async function run(w: Whisper, job: Job, pcm: Float32Array) {
     const key = `${window.byteOffset}:${window.length}`;
     let encoder_outputs = heard.get(key);
     if (!encoder_outputs) {
-      const input_features = native && mel
-        ? new Tensor("float32", native.whisperMelSpectrogram(window, mel.filters, mel.nFft, mel.hopLength), [1, 80, 3000])
-        : ((await w.processor(window)) as { input_features: Tensor }).input_features;
+      const input_features = native && mel ? await nativeFeatures(w, window, mel) : ((await w.processor(window)) as { input_features: Tensor }).input_features;
       try {
         encoder_outputs = (await (w.model as unknown as WithEncoder)._prepare_encoder_decoder_kwargs_for_generation({ inputs_tensor: input_features, model_inputs: { input_features }, model_input_name: "input_features", generation_config: w.model.generation_config })).encoder_outputs;
       } finally {
@@ -178,15 +219,16 @@ async function run(w: Whisper, job: Job, pcm: Float32Array) {
           const base = prefix.length - 1;
           // For very short windows the original JS mirror behaviour is retained instead of passing invalid padding to Rust.
           if (native && frames > Math.floor(filterWidth / 2)) {
-            const result = native.extractWindowTiming(cross, gc.alignment_heads, frames, base, filterWidth, 0.02, logits, vocab, Uint32Array.from(text), threads);
-            return { starts: result.starts, end: result.end, p: result.probs };
+            try {
+              const result = native.extractWindowTiming(cross, gc.alignment_heads, frames, base, filterWidth, 0.02, logits, vocab, Uint32Array.from(text), threads);
+              return { starts: result.starts, end: result.end, p: result.probs };
+            } catch (err) {
+              // The addon is optional: a computation error on this machine's build must not fail the job (or the
+              // worker) — log it once and place this window on the JavaScript path like a missing binary.
+              reportNativeFailure(err);
+            }
           }
-          const times = tokenTimes(cross, gc.alignment_heads, frames, base, filterWidth);
-          return {
-            starts: text.map((_, j) => times[base + j]!),
-            end: times[base + text.length]!,
-            p: text.map((token, j) => Math.exp(logProb(logits, base + j, vocab, token))),
-          };
+          return jsTiming(cross, gc.alignment_heads, text, frames, base, filterWidth, logits, vocab);
         } finally {
           // the times and the certainties are plain numbers now: every tensor of the pass goes
           for (const v of Object.values(out)) if (!kept(v)) disposeTensor(v);
@@ -225,7 +267,7 @@ process.parentPort.on("message", (e) => {
   // main starts a fresh worker for the other model: one model per worker
   void load(job.root, job.model)
     .then((w) => run(w, job, pcm))
-    .then((r) => process.parentPort.postMessage({ id: job.id, ok: true, ...r, ms: Date.now() - started } satisfies Reply))
+    .then((r) => process.parentPort.postMessage({ id: job.id, ok: true, ...r, ms: Date.now() - started, nativeError: takeNativeFailure() } satisfies Reply))
     .catch((err: unknown) => process.parentPort.postMessage({ id: job.id, ok: false, error: err instanceof Error ? err.message : String(err) } satisfies Reply))
     // no fallback is coming for anything but a `times` check: the samples can go now
     .finally(() => {

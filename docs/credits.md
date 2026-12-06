@@ -10,6 +10,9 @@
   с разрешения автора), многие размечены по словам.
 - **[LRCLIB](https://lrclib.net)** — открытая база текстов.
 - **[Whisper](https://github.com/openai/whisper)** от OpenAI (MIT) — модель, которая подгоняет текст под песню.
+- **Rust-крейты необязательного аддона синхронизации текстов** — [napi-rs](https://napi.rs) (MIT),
+  [rayon](https://github.com/rayon-rs/rayon) (MIT/Apache-2.0) и [realfft](https://github.com/HEnquist/realfft)
+  (MIT/Apache-2.0) — ускоряют ту же математику, что и JS-путь, и распространяются под лицензиями, совместимыми с GPL-3.0.
 - **[ggrk52](https://github.com/ggrk52)** — версия для macOS.
 - **kkkwkswd** — гайд по zapret для SoundCloud.
 
