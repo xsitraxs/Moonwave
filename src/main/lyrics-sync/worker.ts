@@ -2,6 +2,7 @@ import { AutoProcessor, AutoTokenizer, env, Tensor, WhisperForConditionalGenerat
 import { availableParallelism, constants, cpus, setPriority } from "node:os";
 import { align, heardTimes, languageOf, SAMPLE_RATE, type Model, type WindowResult } from "./align";
 import { tokenTimes, type Attention } from "./timing";
+import { loadNativeSync, nativeMelConfig } from "./native-sync";
 
 /**
  * The words-to-song worker (an Electron utility process, started for the job and closed when idle): Whisper (base, or small in the accurate mode) on
@@ -94,6 +95,9 @@ function logProb(logits: Float32Array, row: number, vocab: number, token: number
 
 async function run(w: Whisper, job: Job, pcm: Float32Array) {
   const gc = w.model.generation_config as unknown as GenerationConfig;
+  const native = loadNativeSync();
+  // The filter bank belongs to the processor, not necessarily its JSON file; flatten it just once per job.
+  const mel = native ? nativeMelConfig(w.processor) : null;
   // the encoder's hearing of a window, kept while the job goes on: a window is placed again after a look ahead or when
   // lines are set aside, and only the words change
   const heard = new Map<string, Tensor>();
@@ -106,7 +110,9 @@ async function run(w: Whisper, job: Job, pcm: Float32Array) {
     const key = `${window.byteOffset}:${window.length}`;
     let encoder_outputs = heard.get(key);
     if (!encoder_outputs) {
-      const { input_features } = (await w.processor(window)) as { input_features: Tensor };
+      const input_features = native && mel
+        ? new Tensor("float32", native.whisperMelSpectrogram(window, mel.filters, mel.nFft, mel.hopLength), [1, 80, 3000])
+        : ((await w.processor(window)) as { input_features: Tensor }).input_features;
       try {
         encoder_outputs = (await (w.model as unknown as WithEncoder)._prepare_encoder_decoder_kwargs_for_generation({ inputs_tensor: input_features, model_inputs: { input_features }, model_input_name: "input_features", generation_config: w.model.generation_config })).encoder_outputs;
       } finally {
@@ -165,10 +171,17 @@ async function run(w: Whisper, job: Job, pcm: Float32Array) {
             .sort((a, b) => Number(a.split(".")[1]) - Number(b.split(".")[1]))
             .map((k) => ({ data: out[k]!.data as Float32Array, dims: out[k]!.dims }) satisfies Attention);
           // the row of token k (it predicts token k + 1) is where k + 1 is heard: the times of token k are at k - 1
-          const times = tokenTimes(cross, gc.alignment_heads, Math.floor(window.length / 320), prefix.length - 1, (w.model.config as { median_filter_width?: number }).median_filter_width ?? 7);
+          const frames = Math.floor(window.length / 320);
+          const filterWidth = (w.model.config as { median_filter_width?: number }).median_filter_width ?? 7;
           const logits = out.logits.data as Float32Array;
           const vocab = out.logits.dims[2]!;
           const base = prefix.length - 1;
+          // For very short windows the original JS mirror behaviour is retained instead of passing invalid padding to Rust.
+          if (native && frames > Math.floor(filterWidth / 2)) {
+            const result = native.extractWindowTiming(cross, gc.alignment_heads, frames, base, filterWidth, 0.02, logits, vocab, Uint32Array.from(text), threads);
+            return { starts: result.starts, end: result.end, p: result.probs };
+          }
+          const times = tokenTimes(cross, gc.alignment_heads, frames, base, filterWidth);
           return {
             starts: text.map((_, j) => times[base + j]!),
             end: times[base + text.length]!,

@@ -90,3 +90,26 @@ test("code scanning is a workflow of its own, on the languages this repository i
   assert.match(codeql, /languages: javascript-typescript/);
   assert.match(codeql, /security-events: write/);
 });
+
+// The optional Rust addon is part of what the installers ship, so its build belongs to the packaging jobs (the CI
+// package matrix, the manual build workflow, and the release builds) — with the crate itself tested, the produced
+// .node smoke-loaded through the worker's own loader, and no third-party Rust action involved.
+test("the packaging jobs test, build and smoke-check the native lyrics-sync addon before packaging", () => {
+  for (const file of ["ci.yml", "build.yml", "release.yml"]) {
+    const text = read(file);
+    assert.ok(text.includes("cargo test --locked --manifest-path native/moonwave-sync/Cargo.toml"), `${file}: the cargo test step is missing (or not --locked)`);
+    assert.ok(text.includes("npm run build:native"), `${file}: the build:native step is missing`);
+    assert.ok(text.includes("loadNativeSync"), `${file}: the loadNativeSync() smoke check is missing`);
+    assert.ok(text.includes("extractWindowTiming") && text.includes("whisperMelSpectrogram"), `${file}: the smoke check must verify the addon's exports`);
+  }
+});
+
+test("the packaging jobs cache Cargo per OS/arch keyed by Cargo.lock, and verify the packed app carries the addon", () => {
+  for (const file of ["ci.yml", "build.yml", "release.yml"]) {
+    const text = read(file);
+    assert.ok(text.includes("native/moonwave-sync/target"), `${file}: the cargo cache does not cover native/moonwave-sync/target`);
+    assert.ok(text.includes("key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/moonwave-sync/Cargo.lock') }}"), `${file}: the cargo cache key`);
+    assert.ok(text.includes("cargo-${{ runner.os }}-${{ runner.arch }}-"), `${file}: the cargo restore-keys`);
+    assert.ok(text.includes("app.asar.unpacked/native/moonwave-sync"), `${file}: the packaged-app addon check is missing`);
+  }
+});

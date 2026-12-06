@@ -12,28 +12,66 @@ export interface Attention {
 }
 
 /** The median of each value's neighbourhood (an odd `width`), mirrored at the edges. */
-export function medianFilter(row: Float32Array, width: number): Float32Array {
+export function medianFilter(row: Float32Array, width: number, out = new Float32Array(row.length), scratch?: Float32Array): Float32Array {
   const half = width >> 1;
-  const out = new Float32Array(row.length);
-  const buf = new Float32Array(width);
   const last = row.length - 1;
-  for (let i = 0; i < row.length; i++) {
-    for (let j = -half; j <= half; j++) {
-      let k = i + j;
-      if (k < 0) k = -k;
-      else if (k > last) k = 2 * last - k;
-      // insertion into the sorted buffer
-      const v = row[k]!;
-      let at = j + half;
-      while (at > 0 && buf[at - 1]! > v) {
-        buf[at] = buf[at - 1]!;
-        at--;
+  // The usual Whisper width. A seven-input sorting network pruned to the median; keep the values in
+  // locals so filtering a row needs neither a sorted array nor per-element allocations.
+  if (width === 7 && row.length >= 4) {
+    for (let i = 0; i < row.length; i++) {
+      let a = row[i >= 3 ? i - 3 : 3 - i]!;
+      let b = row[i >= 2 ? i - 2 : 2 - i]!;
+      let c = row[i >= 1 ? i - 1 : 1 - i]!;
+      let d = row[i]!;
+      let e = row[i + 1 <= last ? i + 1 : 2 * last - i - 1]!;
+      let f = row[i + 2 <= last ? i + 2 : 2 * last - i - 2]!;
+      let g = row[i + 3 <= last ? i + 3 : 2 * last - i - 3]!;
+      // Insertion sort in the original has special NaN behaviour. Keep it for these exceptional windows.
+      if (Number.isNaN(a) || Number.isNaN(b) || Number.isNaN(c) || Number.isNaN(d) || Number.isNaN(e) || Number.isNaN(f) || Number.isNaN(g)) {
+        scratch ??= new Float32Array(width);
+        filterAt(row, i, half, last, scratch, out);
+        continue;
       }
-      buf[at] = v;
+      let t: number;
+      if (a > g) { t = a; a = g; g = t; }
+      if (c > d) { t = c; c = d; d = t; }
+      if (e > f) { t = e; e = f; f = t; }
+      if (a > c) { t = a; a = c; c = t; }
+      if (b > e) { t = b; b = e; e = t; }
+      if (d > g) { t = d; d = g; g = t; }
+      if (a > b) b = a;
+      if (c > f) { t = c; c = f; f = t; }
+      if (d > e) { t = d; d = e; e = t; }
+      if (b > c) c = b;
+      if (e > g) e = g;
+      if (c > d) d = c;
+      if (e > f) e = f;
+      if (d > e) d = e;
+      // The final (b,c) and (f,g) comparators of the full sort cannot affect the median, d.
+      out[i] = d;
     }
-    out[i] = buf[half]!;
+    return out;
   }
+  scratch ??= new Float32Array(width);
+  for (let i = 0; i < row.length; i++) filterAt(row, i, half, last, scratch, out);
   return out;
+}
+
+/** The general insertion-sort path, also preserving the original behaviour for non-finite values and tiny rows. */
+function filterAt(row: Float32Array, i: number, half: number, last: number, buf: Float32Array, out: Float32Array): void {
+  for (let j = -half; j <= half; j++) {
+    let k = i + j;
+    if (k < 0) k = -k;
+    else if (k > last) k = 2 * last - k;
+    const v = row[k]!;
+    let at = j + half;
+    while (at > 0 && buf[at - 1]! > v) {
+      buf[at] = buf[at - 1]!;
+      at--;
+    }
+    buf[at] = v;
+  }
+  out[i] = buf[half]!;
 }
 
 /**
@@ -48,24 +86,32 @@ export function tokenTimes(layers: Attention[], heads: number[][], frames: numbe
   const mean = new Float64Array(width);
   const spread = new Float64Array(width);
   const row = new Float32Array(width);
+  const filtered = new Float32Array(width);
+  let scratch = filterWidth === 7 && width >= 4 ? undefined : new Float32Array(filterWidth);
   for (const [layer, head] of heads) {
     const { data, dims } = layers[layer!]!;
-    const base = head! * dims[2]! * dims[3]!;
-    const at = (r: number, c: number) => data[base + r * dims[3]! + c]!;
+    const layerStride = dims[3]!;
+    const base = head! * dims[2]! * layerStride;
     // mean and (population) standard deviation of each frame over all the tokens
     mean.fill(0);
     spread.fill(0);
-    for (let r = 0; r < tokens; r++) for (let c = 0; c < width; c++) mean[c]! += at(r, c);
+    for (let r = 0; r < tokens; r++) for (let c = 0; c < width; c++) mean[c]! += data[base + r * layerStride + c]!;
     for (let c = 0; c < width; c++) mean[c]! /= tokens;
     for (let r = 0; r < tokens; r++)
       for (let c = 0; c < width; c++) {
-        const d = at(r, c) - mean[c]!;
+        const d = data[base + r * layerStride + c]! - mean[c]!;
         spread[c]! += d * d;
       }
-    for (let c = 0; c < width; c++) spread[c] = Math.sqrt(spread[c]! / tokens);
+    for (let c = 0; c < width; c++) {
+      const value = Math.sqrt(spread[c]! / tokens);
+      spread[c] = value;
+      // Constant or non-finite columns can yield NaN; the compatibility insertion path shares one scratch buffer.
+      if (!scratch && (value === 0 || !Number.isFinite(value))) scratch = new Float32Array(filterWidth);
+    }
     for (let r = skip; r < tokens; r++) {
-      for (let c = 0; c < width; c++) row[c] = (at(r, c) - mean[c]!) / spread[c]!;
-      const filtered = medianFilter(row, filterWidth);
+      const rowBase = base + r * layerStride;
+      for (let c = 0; c < width; c++) row[c] = (data[rowBase + c]! - mean[c]!) / spread[c]!;
+      medianFilter(row, filterWidth, filtered, scratch);
       const off = (r - skip) * width;
       for (let c = 0; c < width; c++) matrix[off + c]! += filtered[c]!;
     }
@@ -77,16 +123,16 @@ export function tokenTimes(layers: Attention[], heads: number[][], frames: numbe
   const cost = new Float64Array((rows + 1) * W).fill(Infinity);
   const trace = new Uint8Array((rows + 1) * W);
   cost[0] = 0;
-  for (let j = 1; j <= width; j++)
-    for (let i = 1; i <= rows; i++) {
+  for (let i = 1; i <= rows; i++)
+    for (let j = 1; j <= width; j++) {
       const c0 = cost[(i - 1) * W + j - 1]!;
       const c1 = cost[(i - 1) * W + j]!;
       const c2 = cost[i * W + j - 1]!;
       let c: number;
       let t: number;
-      if (c0 < c1 && c0 < c2) [c, t] = [c0, 0];
-      else if (c1 < c0 && c1 < c2) [c, t] = [c1, 1];
-      else [c, t] = [c2, 2];
+      if (c0 < c1 && c0 < c2) { c = c0; t = 0; }
+      else if (c1 < c0 && c1 < c2) { c = c1; t = 1; }
+      else { c = c2; t = 2; }
       cost[i * W + j] = -matrix[(i - 1) * width + j - 1]! + c;
       trace[i * W + j] = t;
     }
