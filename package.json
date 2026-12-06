@@ -14,6 +14,7 @@
   "scripts": {
     "dev": "electron-vite dev",
     "build": "npm run typecheck && electron-vite build",
+    "build:native": "node native/moonwave-sync/build.mjs",
     "typecheck": "tsc -p tsconfig.node.json --noEmit && tsc -p tsconfig.web.json --noEmit",
     "lint": "eslint .",
     "start": "electron-vite preview",
@@ -83,13 +84,15 @@
     "files": [
       "out/**/*",
       "resources/**/*",
+      "native/moonwave-sync/*.node",
       "package.json",
       "!node_modules/onnxruntime-node/{lib,script}/**"
     ],
     "asar": true,
     "afterPack": "scripts/fuses.mjs",
     "asarUnpack": [
-      "node_modules/onnxruntime-node/bin/**"
+      "node_modules/onnxruntime-node/bin/**",
+      "native/moonwave-sync/*.node"
     ],
     "extraResources": [
       {
@@ -120,6 +123,7 @@
       "files": [
         "out/**/*",
         "resources/**/*",
+        "native/moonwave-sync/*.node",
         "package.json",
         "!node_modules/onnxruntime-node/{lib,script}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{win32,linux}/**"
@@ -152,6 +156,7 @@
       "files": [
         "out/**/*",
         "resources/**/*",
+        "native/moonwave-sync/*.node",
         "package.json",
         "!node_modules/onnxruntime-node/{lib,script}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
@@ -189,6 +194,7 @@
       "files": [
         "out/**/*",
         "resources/**/*",
+        "native/moonwave-sync/*.node",
         "package.json",
         "!node_modules/onnxruntime-node/{lib,script}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin}/**",
