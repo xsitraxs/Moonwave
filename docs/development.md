@@ -19,6 +19,7 @@ npm install
 | `npm run typecheck` | проверка типов main/preload (`tsconfig.node.json`) и renderer (`tsconfig.web.json`) |
 | `npm run lint` | ESLint по всему репозиторию |
 | `npm run build` | `typecheck` и сборка в `out/` через electron-vite (установщики — отдельно, `npm run dist`) |
+| `npm run build:native` | необязательный Rust-аддон синхронизации текстов (Rust 1.88+; без него — чистый JS) |
 
 **Сервер** (`server/api`) — отдельный проект без зависимостей, Node запускает его TypeScript сам:
 
@@ -33,7 +34,9 @@ node test/rooms-live.ts                  # комнаты прослушиван
 развёртывании, переменных окружения и модерации — в [server/README.md](../server/README.md).
 
 Перед pull request прогоните `npm test`, `npm run typecheck`, `npm run test:server`, `npm run typecheck:server` и
-`npm run lint` — то же самое делает CI. Как устроен проект и что мы ждём от изменений — в
+`npm run lint` — то же самое делает CI. Если менялась нативная часть синхронизации текстов, ещё
+`npm run build:native` и `cargo test --locked --manifest-path native/moonwave-sync/Cargo.toml`: без собранного
+аддона нативные тесты пропускаются, а CI собирает его сам до запуска тестов. Как устроен проект и что мы ждём от изменений — в
 [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ## Функции для сборок со своим сервером

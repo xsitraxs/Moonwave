@@ -259,6 +259,8 @@ export function syncWords(q: SyncRequest, pcm: Float32Array): Promise<SyncResult
       const audio = { pcm, audioKey: key, keepAudio: !!times };
       const r = await runJob(audio, lines, times);
       if (!r.ok) throw new Error(r.error);
+      // the optional addon failed once and the worker fell back to JavaScript: worth a line in the diagnostics log
+      if (r.nativeError) log("main", `lyrics sync: the native addon failed (${r.nativeError}), used the JavaScript path`);
       let result: SyncResult | null;
       if (times) {
         const heard = r.heard ?? [];
