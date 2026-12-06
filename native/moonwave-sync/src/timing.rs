@@ -1,4 +1,6 @@
 use rayon::prelude::*;
+use rayon::ThreadPool;
+use std::sync::OnceLock;
 
 pub(crate) type ComputeResult<T> = std::result::Result<T, String>;
 
@@ -21,62 +23,106 @@ fn filled<T: Clone>(len: usize, value: T) -> ComputeResult<Vec<T>> {
     Ok(v)
 }
 
-// Matches timing.ts, including its strictly-greater comparisons and single reflection at the edges.
+// These are local pools, not Rayon's global pool. Across all possible thread counts at most ten
+// worker threads are retained, and concurrent calls with the same limit share the same pool.
+static POOLS: [OnceLock<ComputeResult<ThreadPool>>; 4] = [const { OnceLock::new() }; 4];
+
+pub(crate) fn pool_for(threads: u32) -> ComputeResult<&'static ThreadPool> {
+    if !(1..=4).contains(&threads) {
+        return Err("threads must be in 1..=4".into());
+    }
+    POOLS[threads as usize - 1]
+        .get_or_init(|| {
+            rayon::ThreadPoolBuilder::new()
+                .num_threads(threads as usize)
+                .thread_name(move |i| format!("moonwave-sync-{threads}-{i}"))
+                .build()
+                .map_err(|e| format!("cannot create local thread pool: {e}"))
+        })
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
+// A seven-element sorting network pruned to its median. There are no data-dependent swaps:
+// min/max can be compiled to branchless operations. NaNs must be handled by insertion sort below.
+#[inline(always)]
+fn median7(values: &[f32]) -> f32 {
+    let [mut a, mut b, mut c, mut d, mut e, mut f, mut g] = [
+        values[0], values[1], values[2], values[3], values[4], values[5], values[6],
+    ];
+    macro_rules! cs {
+        ($x:ident, $y:ident) => {{
+            let lo = $x.min($y);
+            let hi = $x.max($y);
+            $x = lo;
+            $y = hi;
+        }};
+    }
+    cs!(a, g);
+    cs!(c, d);
+    cs!(e, f);
+    cs!(a, c);
+    cs!(b, e);
+    cs!(d, g);
+    b = b.max(a);
+    cs!(c, f);
+    cs!(d, e);
+    c = c.max(b);
+    e = e.min(g);
+    d = d.max(c);
+    e = e.min(f);
+    d.min(e)
+}
+
+#[inline]
+fn median7_edge(row: &[f32], i: usize) -> f32 {
+    let last = row.len() - 1;
+    let left = |distance: usize| i.abs_diff(distance);
+    let right = |distance: usize| {
+        let pos = i + distance;
+        if pos > last {
+            2 * last - pos
+        } else {
+            pos
+        }
+    };
+    median7(&[
+        row[left(3)],
+        row[left(2)],
+        row[left(1)],
+        row[i],
+        row[right(1)],
+        row[right(2)],
+        row[right(3)],
+    ])
+}
+
+// Matches timing.ts, including its strictly-greater insertion sort for NaNs and single reflection.
 // The caller checks half < row.len() so every reflected index is valid.
 pub(crate) fn median_filter(row: &[f32], width: usize, out: &mut [f32], scratch: &mut [f32]) {
+    if width == 7 && row.len() >= 4 && !row.iter().any(|v| v.is_nan()) {
+        let n = row.len();
+        let left_end = n.min(3);
+        for (i, dst) in out[..left_end].iter_mut().enumerate() {
+            *dst = median7_edge(row, i);
+        }
+        // Contiguous windows have no boundary checks or per-window NaN scans.
+        if n >= 7 {
+            for (dst, window) in out[3..n - 3].iter_mut().zip(row.windows(7)) {
+                *dst = median7(window);
+            }
+        }
+        for (i, dst) in out.iter_mut().enumerate().skip(left_end.max(n - 3)) {
+            *dst = median7_edge(row, i);
+        }
+        return;
+    }
+
+    // Constant attention columns produce NaN z-scores. A single NaN anywhere in a row selects
+    // this compatible insertion path for the whole row, including its reflected edges.
     let half = width / 2;
     let last = row.len() - 1;
     for (i, dst) in out.iter_mut().enumerate() {
-        if width == 7 {
-            let mut a = row[if i >= 3 { i - 3 } else { 3 - i }];
-            let mut b = row[if i >= 2 { i - 2 } else { 2 - i }];
-            let mut c = row[if i >= 1 { i - 1 } else { 1 - i }];
-            let mut d = row[i];
-            let mut e = row[if i + 1 <= last {
-                i + 1
-            } else {
-                2 * last - i - 1
-            }];
-            let mut f = row[if i + 2 <= last {
-                i + 2
-            } else {
-                2 * last - i - 2
-            }];
-            let mut g = row[if i + 3 <= last {
-                i + 3
-            } else {
-                2 * last - i - 3
-            }];
-            if ![a, b, c, d, e, f, g].iter().any(|v| v.is_nan()) {
-                // A seven-element sorting network, with the final (f,g) comparator omitted: it cannot affect d.
-                macro_rules! cs {
-                    ($x:ident, $y:ident) => {
-                        if $x > $y {
-                            std::mem::swap(&mut $x, &mut $y);
-                        }
-                    };
-                }
-                cs!(a, g);
-                cs!(c, d);
-                cs!(e, f);
-                cs!(a, c);
-                cs!(b, e);
-                cs!(d, g);
-                cs!(a, b);
-                cs!(c, f);
-                cs!(d, e);
-                cs!(b, c);
-                cs!(e, g);
-                cs!(c, d);
-                cs!(e, f);
-                cs!(b, c);
-                cs!(d, e);
-                *dst = d;
-                continue;
-            }
-        }
-        // In a constant attention column the original z-score is NaN. Insertion sort preserves its ordering there;
-        // the fast sorting network is only used for non-NaN values so this exceptional case stays JS-compatible.
         for j in 0..width {
             let pos = i as isize + j as isize - half as isize;
             let k = if pos < 0 {
@@ -98,6 +144,61 @@ pub(crate) fn median_filter(row: &[f32], width: usize, out: &mut [f32], scratch:
     }
 }
 
+fn filtered_head(
+    layer: &Layer<'_>,
+    head: usize,
+    tokens: usize,
+    skip: usize,
+    width: usize,
+    filter_width: usize,
+    cells: usize,
+) -> ComputeResult<Vec<f32>> {
+    let stride = layer.dims[3] as usize;
+    let base = head * tokens * stride;
+    let data = &layer.data[base..base + tokens * stride];
+    let mut mean = filled(width, 0.0f64)?;
+    let mut spread = filled(width, 0.0f64)?;
+    let mut row = filled(width, 0.0f32)?;
+    let mut scratch = filled(filter_width, 0.0f32)?;
+    let mut filtered = filled(cells, 0.0f32)?;
+
+    // This is already inside the per-head parallel pass. Only selected heads and the frame
+    // columns actually used are read; all token rows, including skipped prefix rows, affect mean.
+    for input in data.chunks_exact(stride) {
+        for (sum, &value) in mean.iter_mut().zip(&input[..width]) {
+            if !value.is_finite() {
+                return Err("non-finite value in selected attention".into());
+            }
+            *sum += value as f64;
+        }
+    }
+    for value in &mut mean {
+        *value /= tokens as f64;
+    }
+    for input in data.chunks_exact(stride) {
+        for ((variance, &value), &average) in spread.iter_mut().zip(&input[..width]).zip(&mean) {
+            let delta = value as f64 - average;
+            *variance += delta * delta;
+        }
+    }
+    for value in &mut spread {
+        *value = (*value / tokens as f64).sqrt();
+    }
+    for (input, output) in data
+        .chunks_exact(stride)
+        .skip(skip)
+        .zip(filtered.chunks_exact_mut(width))
+    {
+        for (((dst, &value), &average), &deviation) in
+            row.iter_mut().zip(&input[..width]).zip(&mean).zip(&spread)
+        {
+            *dst = ((value as f64 - average) / deviation) as f32;
+        }
+        median_filter(&row, filter_width, output, &mut scratch);
+    }
+    Ok(filtered)
+}
+
 /// Time every row using the original Float32Array rounding points and DTW tie-breaking.
 pub(crate) fn token_times(
     layers: &[Layer<'_>],
@@ -106,7 +207,9 @@ pub(crate) fn token_times(
     skip: u32,
     filter_width: u32,
     precision: f64,
+    threads: u32,
 ) -> ComputeResult<Vec<f32>> {
+    let pool = pool_for(threads)?;
     if layers.is_empty()
         || heads.is_empty()
         || frames == 0
@@ -159,8 +262,8 @@ pub(crate) fn token_times(
             .iter()
             .try_fold(1usize, |a, &x| a.checked_mul(x as usize))
             .ok_or("attention size overflow")?;
-        if size != layer.data.len() || layer.data.iter().any(|v| !v.is_finite()) {
-            return Err("attention length mismatch or non-finite value".into());
+        if size != layer.data.len() {
+            return Err("attention length mismatch".into());
         }
     }
     for head in heads {
@@ -173,62 +276,81 @@ pub(crate) fn token_times(
     }
 
     let mut matrix = filled(cells, 0.0f32)?;
-    let mut mean = filled(width, 0.0f64)?;
-    let mut spread = filled(width, 0.0f64)?;
-    let mut row = filled(width, 0.0f32)?;
-    let mut filtered = filled(width, 0.0f32)?;
-    let mut scratch = filled(filter_width, 0.0f32)?;
-    for head in heads {
-        let layer = &layers[head[0] as usize];
-        let stride = layer.dims[3] as usize;
-        let base = head[1] as usize * tokens * stride;
-        mean.fill(0.0);
-        spread.fill(0.0);
-        for r in 0..tokens {
-            let off = base + r * stride;
-            for c in 0..width {
-                mean[c] += layer.data[off + c] as f64;
-            }
+    // Only keep a bounded batch of full head matrices alive. Larger inputs automatically use
+    // smaller batches; the temporary head buffers never scale with an unbounded head count.
+    let batch_size = (16_000_000 / cells).max(1).min(threads as usize);
+    pool.install(|| -> ComputeResult<()> {
+        for batch in heads.chunks(batch_size) {
+            // Collect the indexed iterator first so its order is the input head order, even
+            // when individual jobs finish out of order; unwrap errors only afterwards.
+            let results: Vec<ComputeResult<Vec<f32>>> = batch
+                .par_iter()
+                .map(|head| {
+                    filtered_head(
+                        &layers[head[0] as usize],
+                        head[1] as usize,
+                        tokens,
+                        skip,
+                        width,
+                        filter_width,
+                        cells,
+                    )
+                })
+                .collect();
+            let filtered: Vec<Vec<f32>> = results.into_iter().collect::<ComputeResult<_>>()?;
+            accumulate_heads(&mut matrix, &filtered);
         }
-        for v in &mut mean {
-            *v /= tokens as f64;
-        }
-        for r in 0..tokens {
-            let off = base + r * stride;
-            for c in 0..width {
-                let d = layer.data[off + c] as f64 - mean[c];
-                spread[c] += d * d;
-            }
-        }
-        for v in &mut spread {
-            *v = (*v / tokens as f64).sqrt();
-        }
-        for r in skip..tokens {
-            let off = base + r * stride;
-            for c in 0..width {
-                row[c] = ((layer.data[off + c] as f64 - mean[c]) / spread[c]) as f32;
-            }
-            median_filter(&row, filter_width, &mut filtered, &mut scratch);
-            let off = (r - skip) * width;
-            for c in 0..width {
-                matrix[off + c] += filtered[c];
-            }
-        }
-    }
-    for v in &mut matrix {
-        *v = (*v as f64 / heads.len() as f64) as f32;
-    }
+        matrix.par_iter_mut().for_each(|value| {
+            *value = (*value as f64 / heads.len() as f64) as f32;
+        });
+        Ok(())
+    })?;
 
+    dtw_times(&matrix, rows, width, tokens, skip, precision)
+}
+
+// Partition the destination, not the heads: every f32 cell is still added in the original
+// heads order, irrespective of the order in which the individual head jobs completed.
+pub(crate) fn accumulate_heads(matrix: &mut [f32], heads: &[Vec<f32>]) {
+    const CHUNK: usize = 4096;
+    matrix
+        .par_chunks_mut(CHUNK)
+        .enumerate()
+        .for_each(|(index, dst)| {
+            let start = index * CHUNK;
+            let end = start + dst.len();
+            for values in heads {
+                for (sum, &value) in dst.iter_mut().zip(&values[start..end]) {
+                    *sum += value;
+                }
+            }
+        });
+}
+
+// Keep only two f64 cost rows; the full direction matrix is still needed for traceback.
+// The strict comparisons and their tie fallback must remain exactly as in timing.ts.
+pub(crate) fn dtw_times(
+    matrix: &[f32],
+    rows: usize,
+    width: usize,
+    tokens: usize,
+    skip: usize,
+    precision: f64,
+) -> ComputeResult<Vec<f32>> {
     let w = width + 1;
-    let cost_len = (rows + 1).checked_mul(w).ok_or("DTW size overflow")?;
-    let mut cost = filled(cost_len, f64::INFINITY)?;
-    let mut trace = filled(cost_len, 0u8)?;
-    cost[0] = 0.0;
-    for i in 1..=rows {
-        for j in 1..=width {
-            let c0 = cost[(i - 1) * w + j - 1];
-            let c1 = cost[(i - 1) * w + j];
-            let c2 = cost[i * w + j - 1];
+    let trace_len = (rows + 1).checked_mul(w).ok_or("DTW size overflow")?;
+    let mut previous = filled(w, f64::INFINITY)?;
+    let mut current = filled(w, f64::INFINITY)?;
+    let mut trace = filled(trace_len, 0u8)?;
+    previous[0] = 0.0;
+    for (r, input) in matrix.chunks_exact(width).enumerate() {
+        current[0] = f64::INFINITY;
+        let directions = &mut trace[(r + 1) * w..(r + 2) * w];
+        for (column, &weight) in input.iter().enumerate() {
+            let j = column + 1;
+            let c0 = previous[j - 1];
+            let c1 = previous[j];
+            let c2 = current[j - 1];
             let (best, direction) = if c0 < c1 && c0 < c2 {
                 (c0, 0)
             } else if c1 < c0 && c1 < c2 {
@@ -236,9 +358,10 @@ pub(crate) fn token_times(
             } else {
                 (c2, 2)
             };
-            cost[i * w + j] = -(matrix[(i - 1) * width + j - 1] as f64) + best;
-            trace[i * w + j] = direction;
+            current[j] = -(weight as f64) + best;
+            directions[j] = direction;
         }
+        std::mem::swap(&mut previous, &mut current);
     }
     for t in &mut trace[..=width] {
         *t = 2;
@@ -263,20 +386,44 @@ pub(crate) fn token_times(
     }
     let mut times = filled(tokens + 1, 0.0f32)?;
     let mut k = skip;
-    let mut previous = None;
+    let mut last_text = None;
     for &(text, time) in path.iter().rev() {
-        if previous != Some(text) {
+        if last_text != Some(text) {
             if k < times.len() {
                 times[k] = (time as f64 * precision) as f32;
             }
             k += 1;
-            previous = Some(text);
+            last_text = Some(text);
         }
     }
     if k > skip && k < times.len() {
         times[k] = times[k - 1];
     }
     Ok(times)
+}
+
+// exp(x) for the non-positive f32 differences used by softmax. Reduce to +/- ln(2)/2,
+// evaluate a degree-5 Chebyshev fit, and multiply by an exact power of two. Values below
+// -80 contribute < 1.81e-35 each, so dropping them cannot affect f32 probabilities at the
+// required absolute tolerance. The split ln(2) avoids losing low bits in the reduction.
+#[inline(always)]
+pub(crate) fn fast_exp_f32(x: f32) -> f32 {
+    if x <= -80.0 {
+        return 0.0;
+    }
+    let exponent = (x * std::f32::consts::LOG2_E - 0.5) as i32;
+    let n = exponent as f32;
+    let reduced = (x - n * 0.693_145_75) - n * 1.428_606_8e-6;
+    let polynomial = 1.0
+        + reduced
+            * (1.0
+                + reduced
+                    * (0.499_988_7
+                        + reduced
+                            * (0.166_665_05
+                                + reduced * (0.041_917_507 + reduced * 0.008_369_148))));
+    let power_of_two = f32::from_bits(((exponent + 127) as u32) << 23);
+    polynomial * power_of_two
 }
 
 pub(crate) fn log_prob(
@@ -287,8 +434,9 @@ pub(crate) fn log_prob(
     tokens: usize,
     threads: u32,
 ) -> ComputeResult<Vec<f32>> {
-    if vocab == 0 || threads == 0 || threads > 4 {
-        return Err("vocab must be nonzero and threads must be in 1..=4".into());
+    let pool = pool_for(threads)?;
+    if vocab == 0 {
+        return Err("vocab must be nonzero".into());
     }
     let vocab = vocab as usize;
     let skip = skip as usize;
@@ -300,32 +448,40 @@ pub(crate) fn log_prob(
     {
         return Err("logit dimensions or text length mismatch".into());
     }
-    if text.iter().any(|&t| t as usize >= vocab) || logits.iter().any(|v| !v.is_finite()) {
-        return Err("token outside vocabulary or non-finite logit".into());
+    if text.iter().any(|&t| t as usize >= vocab) {
+        return Err("token outside vocabulary".into());
     }
-    // Local, bounded pool: never initialize Rayon’s global pool or compete with Chromium for all cores.
-    let pool = rayon::ThreadPoolBuilder::new()
-        .num_threads(threads as usize)
-        .build()
-        .map_err(|e| format!("cannot create local thread pool: {e}"))?;
-    Ok(pool.install(|| {
-        text.par_iter()
+    let end = skip + text.len();
+    let results: Vec<ComputeResult<f32>> = pool.install(|| {
+        logits
+            .par_chunks_exact(vocab)
             .enumerate()
-            .map(|(j, &token)| {
-                let off = (skip + j) * vocab;
-                let row = &logits[off..off + vocab];
-                let mut max = f64::NEG_INFINITY;
-                for &v in row {
-                    max = max.max(v as f64);
+            .map(|(index, row)| -> ComputeResult<f32> {
+                // Validate all rows (also unused prefix/suffix rows) while finding each maximum;
+                // this preserves the old rejection behaviour without either standalone scan.
+                let mut max = f32::NEG_INFINITY;
+                for &value in row {
+                    if !value.is_finite() {
+                        return Err("non-finite logit".into());
+                    }
+                    max = max.max(value);
+                }
+                if index < skip || index >= end {
+                    return Ok(0.0);
                 }
                 let mut sum = 0.0f64;
-                for &v in row {
-                    sum += (v as f64 - max).exp();
+                for &value in row {
+                    sum += fast_exp_f32(value - max) as f64;
                 }
-                (row[token as usize] as f64 - max - sum.ln()).exp() as f32
+                // One accurate exponential per selected token keeps the numerator exact; the
+                // millions of denominator exponentials use the f32 approximation above.
+                let token = text[index - skip] as usize;
+                Ok(((row[token] as f64 - max as f64).exp() / sum) as f32)
             })
             .collect()
-    }))
+    });
+    let all_rows: Vec<f32> = results.into_iter().collect::<ComputeResult<_>>()?;
+    Ok(all_rows[skip..end].to_vec())
 }
 
 pub(crate) struct AlignmentInput<'a> {
@@ -342,7 +498,6 @@ pub(crate) struct AlignmentInput<'a> {
 }
 
 pub(crate) fn extract(input: &AlignmentInput<'_>) -> ComputeResult<Alignment> {
-    // Validate logits before the costly attention pass too; log_prob checks again before starting any threads.
     let tokens = input
         .layers
         .first()
@@ -350,21 +505,19 @@ pub(crate) fn extract(input: &AlignmentInput<'_>) -> ComputeResult<Alignment> {
         .copied()
         .unwrap_or(0) as usize;
     let skip = input.skip as usize;
-    let vocab = input.vocab as usize;
-    if vocab == 0
-        || input.threads == 0
-        || input.threads > 4
-        || skip >= tokens
-        || skip
-            .checked_add(input.text.len())
-            .filter(|&n| n <= tokens)
-            .is_none()
-        || tokens.checked_mul(vocab) != Some(input.logits.len())
-        || input.text.iter().any(|&t| t as usize >= vocab)
-        || input.logits.iter().any(|v| !v.is_finite())
-    {
-        return Err("invalid logits, token index, text length, skip or thread count".into());
+    if skip >= tokens {
+        return Err("skip must be smaller than the token count".into());
     }
+    // Compute and validate logits before the more expensive attention pass. log_prob checks
+    // their shape and finiteness exactly once, combining the latter with its row maxima.
+    let probs = log_prob(
+        input.logits,
+        input.vocab,
+        input.text,
+        input.skip,
+        tokens,
+        input.threads,
+    )?;
     let times = token_times(
         input.layers,
         input.heads,
@@ -372,13 +525,6 @@ pub(crate) fn extract(input: &AlignmentInput<'_>) -> ComputeResult<Alignment> {
         input.skip,
         input.filter_width,
         input.precision,
-    )?;
-    let probs = log_prob(
-        input.logits,
-        input.vocab,
-        input.text,
-        input.skip,
-        tokens,
         input.threads,
     )?;
     Ok(Alignment {

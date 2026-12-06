@@ -84,7 +84,6 @@
     "files": [
       "out/**/*",
       "resources/**/*",
-      "native/moonwave-sync/*.node",
       "package.json",
       "!node_modules/onnxruntime-node/{lib,script}/**"
     ],
@@ -92,7 +91,7 @@
     "afterPack": "scripts/fuses.mjs",
     "asarUnpack": [
       "node_modules/onnxruntime-node/bin/**",
-      "native/moonwave-sync/*.node"
+      "native/moonwave-sync/moonwave-sync.*-*.node"
     ],
     "extraResources": [
       {
@@ -123,7 +122,7 @@
       "files": [
         "out/**/*",
         "resources/**/*",
-        "native/moonwave-sync/*.node",
+        "native/moonwave-sync/moonwave-sync.darwin-*.node",
         "package.json",
         "!node_modules/onnxruntime-node/{lib,script}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{win32,linux}/**"
@@ -156,7 +155,7 @@
       "files": [
         "out/**/*",
         "resources/**/*",
-        "native/moonwave-sync/*.node",
+        "native/moonwave-sync/moonwave-sync.win32-*.node",
         "package.json",
         "!node_modules/onnxruntime-node/{lib,script}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{darwin,linux}/**",
@@ -194,7 +193,7 @@
       "files": [
         "out/**/*",
         "resources/**/*",
-        "native/moonwave-sync/*.node",
+        "native/moonwave-sync/moonwave-sync.linux-*.node",
         "package.json",
         "!node_modules/onnxruntime-node/{lib,script}/**",
         "!node_modules/onnxruntime-node/bin/napi-v6/{win32,darwin}/**",

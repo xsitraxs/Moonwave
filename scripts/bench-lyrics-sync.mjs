@@ -3,9 +3,10 @@
  * Reproducible lyrics-sync benchmark; never downloads model files.
  *   node scripts/bench-lyrics-sync.mjs --mode 1 --impl original|js|rust --windows 5
  *   node scripts/bench-lyrics-sync.mjs --mode 1 --model-dir /path/to/whisper-base_timestamped --impl js
- *   node scripts/bench-lyrics-sync.mjs --mode 2 --model-dir /path/to/whisper-base_timestamped --impl rust
+ *   MOONWAVE_WHISPER_MODEL_DIR=/path/to/whisper-base_timestamped node scripts/bench-lyrics-sync.mjs --mode 2 --impl rust
  * Mode 1 measures JS/native components with synthetic tensors; with --model-dir it instead captures real ONNX outputs.
- * Mode 2 measures the actual q8 CPU encoder and decoder too. --cached models a worker's heard.get(key) cache hit.
+ * Mode 2 also accepts MOONWAVE_WHISPER_MODEL_DIR, and measures the actual q8 CPU encoder and decoder.
+ * --cached models a worker's heard.get(key) cache hit. Rust probabilities are verified against JS outside timed windows.
  * --windows 50 --group-size 10 gives five ACTUAL ten-window samples; no fabricated ten-window extrapolation.
  * p95 uses nearest rank; five samples are not a reliable estimate of long-run tail latency.
  */
@@ -27,12 +28,14 @@ const { values } = parseArgs({ options: {
   cached: { type: "boolean", default: false }, "group-size": { type: "string", default: "0" },
 } });
 const windows = Number(values.windows), warmup = Number(values.warmup), groupSize = Number(values["group-size"]);
+// An explicit directory wins. Keep mode 1 synthetic unless --model-dir was explicitly supplied.
+const modelDirOption = values["model-dir"] ?? (values.mode === "2" ? process.env.MOONWAVE_WHISPER_MODEL_DIR : undefined);
 const threads = values.threads === undefined ? Math.max(1, Math.min(4, Math.floor((availableParallelism?.() ?? cpus().length) / 2))) : Number(values.threads);
 if (!["1", "2"].includes(values.mode) || !["original", "js", "rust"].includes(values.impl) || !["base", "small"].includes(values.model) || !Number.isInteger(windows) || windows < 1 || !Number.isInteger(warmup) || warmup < 0 || !Number.isInteger(groupSize) || groupSize < 0 || (groupSize && windows % groupSize !== 0) || !Number.isInteger(threads) || threads < 1 || threads > 4 || (values.cached && values.mode !== "2")) {
   throw new Error("Invalid options: --mode 1|2 --impl original|js|rust --model base|small --windows N --warmup N --group-size N --threads 1..4 [--cached for mode 2]");
 }
-if ((values.mode === "2" || values["model-dir"]) && (!values["model-dir"] || !existsSync(resolve(values["model-dir"], "config.json")))) {
-  throw new Error("--model-dir must point to the local timestamped model directory containing config.json and ONNX files; it is required for mode 2");
+if ((values.mode === "2" || modelDirOption) && (!modelDirOption || !existsSync(resolve(modelDirOption, "config.json")))) {
+  throw new Error("--model-dir or MOONWAVE_WHISPER_MODEL_DIR must point to the local timestamped model directory containing config.json and ONNX files; it is required for mode 2");
 }
 const { tokenTimes } = await import(values.impl === "original" ? "../src/main/lyrics-sync/test-fixtures/timing-original.ts" : "../src/main/lyrics-sync/timing.ts");
 const require = createRequire(import.meta.url);
@@ -52,7 +55,7 @@ function probabilities(logits, vocab, text, skip) {
 }
 const now = () => performance.now();
 const records = [], groups = [];
-let groupStart = 0;
+let groupStart = 0, probabilityValidation = null;
 function begin(i) {
   if (groupSize && i >= warmup && (i - warmup) % groupSize === 0) groupStart = now();
   return now();
@@ -71,7 +74,7 @@ function report() {
   const summary = Object.fromEntries(keys.map((key) => [key, stats(records.map((r) => r[key]).filter((n) => n !== undefined))]));
   // Derive per-window JS alignment totals from the paired measurements, not by adding unrelated percentiles.
   if (!native) summary.alignmentCombined = stats(records.map((r) => r.tokenTimes + r.logProb));
-  const output = { mode: Number(values.mode), workload: values["model-dir"] ? "real-model/synthetic-audio-and-tokens" : "synthetic-tensors", cached: values.cached, impl: values.impl, model: values.model, modelDir: values["model-dir"] ?? null, node: process.version, cpu: cpus()[0]?.model, threads, windows, warmup, units: "ms", summary, groups: groups.length ? { size: groupSize, ...stats(groups) } : null };
+  const output = { mode: Number(values.mode), workload: modelDirOption ? "real-model/synthetic-audio-and-tokens" : "synthetic-tensors", cached: values.cached, impl: values.impl, model: values.model, modelDir: modelDirOption ?? null, node: process.version, cpu: cpus()[0]?.model, threads, windows, warmup, units: "ms", summary, probabilityValidation, groups: groups.length ? { size: groupSize, ...stats(groups) } : null };
   console.log(JSON.stringify(output, null, 2));
   if (values.json) writeFileSync(values.json, JSON.stringify(output, null, 2) + "\n");
 }
@@ -95,6 +98,21 @@ function measureAlignment(layers, heads, width, logits, vocab, record) {
     record.logProb = now() - t;
   }
 }
+// Do this only outside all timed windows: the JS oracle would otherwise inflate totalWindow.
+function verifyProbabilities(layers, heads, width, logits, vocab) {
+  if (!native) return;
+  const rust = native.extractWindowTiming(layers, heads, frames, skip, width, precision, logits, vocab, textTokens, threads).probs;
+  const js = probabilities(logits, vocab, text, skip);
+  if (rust.length !== js.length) throw new Error("Rust/JS probability lengths differ");
+  let maxAbsDiff = 0;
+  for (let i = 0; i < js.length; i++) {
+    const diff = Math.abs(rust[i] - js[i]);
+    if (!Number.isFinite(diff)) throw new Error(`Non-finite probability difference at token ${i}`);
+    maxAbsDiff = Math.max(maxAbsDiff, diff);
+  }
+  probabilityValidation = { tokens: js.length, maxAbsDiff, limit: 1e-5 };
+  if (maxAbsDiff > probabilityValidation.limit) throw new Error(`Rust/JS probability difference ${maxAbsDiff} exceeds 1e-5`);
+}
 function featuresConfig(processor) { return processor.feature_extractor?.config ?? processor.config; }
 async function preprocess(processor, filters) {
   if (!native) return (await processor(pcm)).input_features;
@@ -115,8 +133,8 @@ function crossAttentions(output) {
 function releaseOutput(output, encoder) { for (const v of Object.values(output)) if (v !== encoder) v.dispose?.(); }
 
 let model = null, processor, decoder = null, gc = null, filters = null;
-if (values["model-dir"]) {
-  const modelDir = resolve(values["model-dir"]);
+if (modelDirOption) {
+  const modelDir = resolve(modelDirOption);
   // Only compare the revision actually used by Moonwave, never a similarly named model with different weights.
   for (const expected of MODELS[values.model].files) {
     const path = resolve(modelDir, expected.path);
@@ -179,6 +197,7 @@ if (values.mode === "1") {
     await components(processor, layers, heads, width, logits, vocab, filters, r);
     finish(i, r, start);
   }
+  verifyProbabilities(layers, heads, width, logits, vocab);
   if (capturedOutput) releaseOutput(capturedOutput, capturedEncoder);
   capturedEncoder?.dispose?.();
 } else {
@@ -209,6 +228,24 @@ if (values.mode === "1") {
     if (!values.cached) encoder.dispose?.();
     r.totalMeasured = Object.values(r).reduce((a, b) => a + b, 0);
     finish(i, r, start);
+  }
+  // One extra, untimed inference produces logits for the JS probability oracle. For cached
+  // measurements reuse the cached encoder; for uncached measurements encode a fresh window.
+  if (native) {
+    let encoder = heard.get("window");
+    const temporaryEncoder = !encoder;
+    if (!encoder) {
+      const features = await preprocess(processor, filters);
+      try { encoder = await encode(features); } finally { features.dispose?.(); }
+    }
+    let output;
+    try {
+      output = await model({ encoder_outputs: encoder, decoder_input_ids: decoder });
+      verifyProbabilities(crossAttentions(output), gc.alignment_heads, model.config.median_filter_width ?? defaultWidth, output.logits.data, output.logits.dims[2]);
+    } finally {
+      if (output) releaseOutput(output, encoder);
+      if (temporaryEncoder) encoder.dispose?.();
+    }
   }
   for (const encoder of heard.values()) encoder.dispose?.();
 }
