@@ -45,6 +45,16 @@ updates:
       - dependency-name: electron-builder
         update-types: ["version-update:semver-major"]
 
+  # the optional Rust addon's crates (native/moonwave-sync): the exact pins in Cargo.toml and the committed
+  # Cargo.lock would otherwise never move; each bump still goes through the packaging workflows that build it
+  - package-ecosystem: cargo
+    directory: "/native/moonwave-sync"
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 3
+    commit-message:
+      prefix: ""
+
   # the server's images (server/api, server/caddy): one PR per image, since each is a server rebuild to check
   - package-ecosystem: docker
     directories: ["/server/api", "/server/caddy"]

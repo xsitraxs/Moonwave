@@ -35,7 +35,8 @@ jobs:
           - os: ubuntu-24.04
             name: linux
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 40
+    # 60, not 40: cargo test + the release build of the Rust addon add a few minutes on a cold cargo cache
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@8e8c483db84b4bee98b60c0593521ed34d9990e8 # v6.0.1
 
@@ -57,7 +58,45 @@ jobs:
             ~/AppData/Local/electron-builder/Cache
           key: builder-cache-${{ runner.os }}-${{ hashFiles('package-lock.json') }}
 
+      # the Rust addon's crates and build output, per OS/arch, keyed by the committed lockfile (rustup/cargo are
+      # preinstalled on the runners; no third-party Rust action is used)
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            native/moonwave-sync/target
+          key: cargo-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('native/moonwave-sync/Cargo.lock') }}
+          restore-keys: |
+            cargo-${{ runner.os }}-${{ runner.arch }}-
+
       - run: npm ci --ignore-scripts
+
+      # cargo test compiles the crate and runs its proptest suite; build:native produces this platform's release
+      # .node; the smoke check loads it through the same loader the lyrics-sync worker uses — a binary that cannot
+      # be loaded must fail here, not silently ship as the JS fallback. macOS builds only darwin-arm64: lyrics-sync
+      # is disabled on Intel Macs anyway (src/main/lyrics-sync/index.ts), so no x86_64-apple-darwin cross-compile.
+      - name: Build and smoke-check the native lyrics-sync addon
+        shell: bash
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          rustup show active-toolchain
+          cargo test --locked --manifest-path native/moonwave-sync/Cargo.toml
+          npm run build:native
+          node --input-type=module -e '
+          import { existsSync } from "node:fs";
+          const file = `native/moonwave-sync/moonwave-sync.${process.platform}-${process.arch}.node`;
+          if (!existsSync(file)) { console.error(`missing ${file} — build:native did not produce it`); process.exit(1); }
+          const { loadNativeSync } = await import("./src/main/lyrics-sync/native-sync.ts");
+          const native = loadNativeSync();
+          if (!native || typeof native.extractWindowTiming !== "function" || typeof native.whisperMelSpectrogram !== "function") {
+            console.error(`${file} exists, but loadNativeSync() did not return the addon`);
+            process.exit(1);
+          }
+          console.log(`native addon ok: ${file} (extractWindowTiming + whisperMelSpectrogram)`);
+          '
 
       # the asset CDN behind github.com's release downloads returns 504s today — pre-fetch the big immutable files
       # with curl (resume + checksums) so the packaging step finds them already cached, then serve them on loopback
@@ -104,6 +143,30 @@ jobs:
         shell: bash
         timeout-minutes: 25
         run: node scripts/dist.mjs
+
+      # package.json's platform files/asarUnpack patterns (guarded by native.test.ts) must land the addon next to
+      # app.asar; prove the packed app carries exactly this platform's binary and no other platform's. The Intel
+      # bundle (dist/mac) is not checked: no darwin-x64 addon is built and lyrics-sync is disabled there.
+      - name: The packaged app carries the native addon
+        shell: bash
+        run: |
+          set -euo pipefail
+          want="moonwave-sync.$(node -p 'process.platform')-$(node -p 'process.arch').node"
+          case "$(uname -s)" in
+            Darwin) resources="dist/mac-arm64/Moonwave.app/Contents/Resources" ;;
+            Linux)  resources="dist/linux-unpacked/resources" ;;
+            *)      resources="dist/win-unpacked/resources" ;;
+          esac
+          dir="$resources/app.asar.unpacked/native/moonwave-sync"
+          if [ ! -s "$dir/$want" ]; then echo "missing $dir/$want — the addon did not survive packaging"; exit 1; fi
+          count=0
+          for f in "$dir"/*.node; do
+            [ -e "$f" ] || continue
+            count=$((count + 1))
+            if [ "$(basename "$f")" != "$want" ]; then echo "foreign addon packaged: $f"; exit 1; fi
+          done
+          if [ "$count" -ne 1 ]; then echo "expected exactly 1 addon in $dir, found $count"; exit 1; fi
+          echo "ok: $dir/$want is the app's only packaged addon"
 
       # the built app starts, loads index.html from app.asar, and is still running 25 s later (a crash on start fails the run)
       - name: The app starts (macOS)
