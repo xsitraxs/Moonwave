@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 import { artwork } from "@shared/types";
 import { useT, numberLocale } from "@/i18n";
 import { shortVersion } from "@/lib/format";
+import { openSettingsUpdates } from "@/lib/settingsNavigation";
 import { unpin } from "@/lib/links";
 import { useSystem } from "@/lib/system";
 import { useAuth } from "@/state/auth";
@@ -154,7 +155,6 @@ export default function StudioSidebar() {
   const social = useSocial((s) => !!s.status?.available);
   const unread = useSocial((s) => unreadTotal(s.unread) + (s.friends?.incoming.length ?? 0));
   const update = useSystem((s) => s.update);
-  const open = useNav((s) => s.open);
   const appearance = useUi((s) => s.appearance);
   const setAppearance = useUi((s) => s.setAppearance);
   const collapsed = useUi((s) => s.sidebarCollapsed);
@@ -224,7 +224,7 @@ export default function StudioSidebar() {
 
       <div className="s-side-foot mt-auto">
         {(update.state === "available" || update.state === "ready") && (
-          <button type="button" onClick={() => open("settings", { name: "settings" })} className="s-btn pri mx-1 mt-3">
+          <button type="button" onClick={openSettingsUpdates} className="s-btn pri mx-1 mt-3">
             {t.updateBanner(shortVersion(update.version))}
           </button>
         )}

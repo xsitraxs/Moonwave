@@ -11,6 +11,7 @@ const listeners = new Set<() => void>();
 const scrolls = new Map<string, number>();
 
 export const routeKey = () => JSON.stringify(useNav.getState().route);
+export const scrollKey = (route: string, part = "") => `${route}|${part}`;
 
 export function useViewState<T>(name: string, initial: T): [T, (value: T) => void] {
   const route = useNav((s) => JSON.stringify(s.route));

@@ -1,9 +1,9 @@
 /* The full screen player. */
 
-/* the lines fade out at the top and bottom edges; no scrollbar */
+/* a soft fade at the edges keeps the current lines in focus without making the first and last visible lines hard to read */
 .np-lines {
-  mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 82%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 14%, #000 82%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 6%, #000 94%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6%, #000 94%, transparent 100%);
   scrollbar-width: none;
 }
 .np-lines::-webkit-scrollbar {
@@ -22,7 +22,7 @@
   letter-spacing: -0.02em;
   line-height: 1.32;
   /* The lyrics stage provides a dark scrim; avoid heavy halos around the words. */
-  color: rgba(255, 255, 255, 0.50);
+  color: rgba(255, 255, 255, 0.62);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
   transition:
     color var(--motion-slow-move),
@@ -35,11 +35,11 @@
 }
 .np-line.near {
   filter: none;
-  color: rgba(255, 255, 255, 0.62);
+  color: rgba(255, 255, 255, 0.78);
 }
 .np-line.far {
   filter: none;
-  color: rgba(255, 255, 255, 0.36);
+  color: rgba(255, 255, 255, 0.48);
 }
 .np-line:hover,
 .np-line:focus-visible {
@@ -79,7 +79,7 @@
   }
 }
 .np-line.on .w {
-  background-image: linear-gradient(90deg, #ffffff var(--k, 0%), rgba(255, 255, 255, 0.42) var(--k, 0%));
+  background-image: linear-gradient(90deg, #ffffff var(--k, 0%), rgba(255, 255, 255, 0.62) var(--k, 0%));
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
@@ -169,7 +169,7 @@ html[data-design="studio"] .lyrics-stage {
   border-radius: 14px;
   /* The karaoke floor: the stage follows the user's glass setting (Settings → Appearance → panel opacity) but
      never goes under 0.88/0.78 — so the active line (#fff over the 0.11 accent tint) stays well past WCAG AAA
-     even at "transparent glass" (10–15 %) over a bright cover. Surrounding lines step down (0.62 / 0.50 / 0.36)
+     even at "transparent glass" (10–15 %) over a bright cover. Surrounding lines step down (0.78 / 0.62 / 0.48)
      for reading focus and return to #fff on hover or keyboard focus. */
   background: linear-gradient(
     to bottom,
