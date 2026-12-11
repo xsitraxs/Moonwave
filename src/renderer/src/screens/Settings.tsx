@@ -320,6 +320,7 @@ type Tab = "playback" | "look" | "app" | "hidden" | "friends" | "network" | "acc
 export default function Settings() {
   const t = useT();
   const [tab, setTab] = useViewState<Tab>("settings:tab", "playback");
+  const [focus, setFocus] = useViewState<"updates" | null>("settings:focus", null);
   const tabs: [Tab, string][] = [
     ["playback", t.secPlayback],
     ["look", t.secAppearance],
@@ -339,6 +340,15 @@ export default function Settings() {
     void call("app:info").then(setInfo);
   }, []);
   const autostartOk = !!info?.packaged && !info.portable;
+
+  useEffect(() => {
+    if (focus !== "updates" || tab !== "app") return;
+    const frame = requestAnimationFrame(() => {
+      document.getElementById("settings-updates")?.scrollIntoView({ behavior: "smooth", block: "center" });
+      setFocus(null);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [focus, tab, setFocus]);
 
   const hotkeyRows: [HotkeyAction, string][] = [
     ["playPause", t.hkPlayPause],
@@ -578,7 +588,7 @@ export default function Settings() {
             </div>
           </Section>
 
-          <Section title={t.secUpdates}>
+          <Section id="settings-updates" title={t.secUpdates}>
             <Updates info={info} />
           </Section>
         </>

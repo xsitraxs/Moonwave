@@ -1,5 +1,5 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
-import { getScroll, routeKey, setScroll } from "@/state/viewState";
+import { getScroll, routeKey, scrollKey, setScroll } from "@/state/viewState";
 
 /**
  * The scrolling element is handed down as state, not a ref: when a page comes back with its data already cached, the
@@ -18,7 +18,7 @@ export function Screen({ children, label, part = "", extraBottomSpace = false }:
 
   useEffect(() => {
     if (!el) return;
-    const key = `${routeKey()}|${part}`;
+    const key = scrollKey(routeKey(), part);
     const target = getScroll(key);
     let raf = 0;
     let tries = 0;
