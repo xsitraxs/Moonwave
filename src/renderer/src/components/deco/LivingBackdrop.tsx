@@ -295,11 +295,15 @@ function LiquidField({ react, onReady }: { react: number; onReady: () => void })
       offFrame();
       offFrame = null;
     };
+    let frameNo = 0;
+    const quality = () => Number(document.documentElement.dataset.quality ?? 0);
     const tick = (now: number) => {
-      if (getActivity() === "hidden") {
+      if (getActivity() === "hidden" || quality() >= 2) {
         stop();
         return;
       }
+      // Quality level 1 halves the shared 30 Hz cadence to about 15 FPS.
+      if (quality() === 1 && frameNo++ % 2 === 1) return;
       draw(now);
       const moving = playingNow() && getActivity() === "active";
       if (!moving && fade >= 1 && settled()) stop();
@@ -312,7 +316,11 @@ function LiquidField({ react, onReady }: { react: number; onReady: () => void })
     const sync = () => {
       const act = getActivity();
       if (act === "hidden") stop();
-      else if ((act === "active" && (playingNow() || !settled())) || fade < 1) start();
+      else if (quality() >= 2) {
+        stop();
+        pace = 0;
+        draw();
+      } else if ((act === "active" && (playingNow() || !settled())) || fade < 1) start();
       else {
         stop();
         draw();
@@ -332,15 +340,25 @@ function LiquidField({ react, onReady }: { react: number; onReady: () => void })
         return [a[0] + (c[0] - a[0]) * m, a[1] + (c[1] - a[1]) * m, a[2] + (c[2] - a[2]) * m];
       });
       to = p.field;
-      fade = 0;
-      start();
+      if (quality() >= 2) {
+        from = to;
+        fade = 1;
+        pace = 0;
+        draw();
+      } else {
+        fade = 0;
+        start();
+      }
     });
+    const qualityObserver = new MutationObserver(sync);
+    qualityObserver.observe(document.documentElement, { attributes: true, attributeFilter: ["data-quality"] });
     const offActivity = subscribeActivity(sync);
     const offPlayer = usePlayer.subscribe((s, prev) => s.status !== prev.status && sync());
     return () => {
       stop();
       offLevels();
       offPalette();
+      qualityObserver.disconnect();
       offActivity();
       offPlayer();
     };

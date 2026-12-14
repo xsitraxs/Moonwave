@@ -3,6 +3,7 @@ import type { Look, Prefs } from "@shared/ipc";
 import { usePlayer } from "@/state/player";
 import { useSettings } from "@/state/settings";
 import { applyThemeCss } from "./themeCss";
+import { shownLookForGraphics, softwareGraphics, type GraphicsStatus } from "./lookQuality";
 
 /**
  * The studio design's look: <html data-design> picks the stylesheet (styles/studio.css), the knobs go to CSS
@@ -299,7 +300,20 @@ function applySurface(hex: string) {
   root.setProperty("--bg", `rgb(${base.join(" ")})`);
 }
 
-const saverLooks = new WeakMap<Look, Look>();
+const saverLooks = new WeakMap<Look, Map<boolean, Look>>();
+let graphicsStatus: GraphicsStatus = { gpuCompositing: "enabled", webgl: "enabled" };
+
+/** Main reports the active graphics stack asynchronously; software rendering uses the same safe look as Memory saver. */
+export function setGraphicsStatus(graphics: GraphicsStatus) {
+  const wasSoftware = softwareGraphics(graphicsStatus);
+  const isSoftware = softwareGraphics(graphics);
+  graphicsStatus = graphics;
+  if (wasSoftware === isSoftware) return;
+  const prefs = useSettings.getState().prefs;
+  applyKnobs(shownLook(prefs));
+  // Publish a fresh prefs snapshot so selectors such as LivingBackdrop recompute shownLook when app:info arrives.
+  useSettings.setState((state) => ({ prefs: { ...state.prefs } }));
+}
 
 /**
  * The look as shown: Memory saver (Settings → App) draws on the processor, so it keeps the effects light and shows the
@@ -308,9 +322,15 @@ const saverLooks = new WeakMap<Look, Look>();
  */
 export function shownLook(prefs: Prefs): Look {
   const look = prefs.look;
-  if (!prefs.memorySaver || (look.lite && look.bg !== "liquid")) return look;
-  let shown = saverLooks.get(look);
-  if (!shown) saverLooks.set(look, (shown = { ...look, lite: true, bg: look.bg === "liquid" ? "cover" : look.bg }));
+  const forceLite = prefs.memorySaver || softwareGraphics(graphicsStatus);
+  if (!forceLite || (look.lite && look.bg !== "liquid")) return look;
+  let cached = saverLooks.get(look);
+  if (!cached) saverLooks.set(look, (cached = new Map()));
+  let shown = cached.get(forceLite);
+  if (!shown) {
+    shown = shownLookForGraphics(look, prefs.memorySaver, graphicsStatus);
+    cached.set(forceLite, shown);
+  }
   return shown;
 }
 

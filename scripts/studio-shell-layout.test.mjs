@@ -98,7 +98,9 @@ test("Home carousels fade only the edges that still hide cards", () => {
 
 test("Home cards: one standard for the cover buttons, an icon for the menu, and the artist leads to their profile", () => {
   assert.doesNotMatch(studioHome, /⋯/, "no text glyph for the menu");
-  assert.match(studioHome, /const COVER_BUTTON = "absolute grid h-8 w-8 place-items-center rounded-full bg-black\/60 backdrop-blur-md/);
+  assert.match(studioHome, /const COVER_BUTTON = "absolute grid h-8 w-8 place-items-center rounded-full border border-white\/15 bg-black\/75 transition-opacity/);
+  assert.doesNotMatch(studioHome, /COVER_BUTTON[^\n]*backdrop-blur/);
+  assert.match(studioHome, /transform: `scaleX\(\$\{pct \/ 100\}\)`/);
   assert.equal(studioHome.match(/\$\{COVER_BUTTON\}/g)?.length, 2, "the ♥ and the menu share the standard");
   assert.match(studioHome, /<Icon name="more" size=\{16\} \/>/);
   assert.match(studioHome, /onClick=\{\(\) => go\(\{ name: "profile", userId: track\.user\.id \}\)\}/);

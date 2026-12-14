@@ -47,7 +47,8 @@ html[data-design="studio"] {
   --tp-acid: var(--accent);
   --tp-acid-fg: var(--on-accent);
   --glass-a: 0.58;
-  --pblur: 16px;
+  --pblur: 12px;
+  --pblur-effective: var(--pblur);
   --bg-blur: 14px;
   --veil: 0.72;
   --glass: rgba(var(--glass-rgb), var(--glass-a));
@@ -105,7 +106,9 @@ html[data-design="studio"] :focus-visible {
   filter: blur(var(--bg-blur)) saturate(1.1);
 }
 html.lite .studio-media img,
-html.lite .studio-media video {
+html.lite .studio-media video,
+html[data-quality="2"] .studio-media img,
+html[data-quality="2"] .studio-media video {
   filter: none;
 }
 .studio-veil {
@@ -129,14 +132,26 @@ html[data-design="studio"] .grain {
 }
 html[data-design="studio"] .panel {
   background: var(--glass);
-  backdrop-filter: blur(var(--pblur)) saturate(1.2);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur))) saturate(1.2);
   border: 1px solid var(--glass-line);
   border-radius: var(--r);
   box-shadow: none !important;
 }
-html[data-design="studio"].lite .panel {
+html[data-design="studio"].lite .panel,
+html[data-quality="2"] .panel {
   backdrop-filter: none;
   background: rgba(var(--glass-rgb), max(var(--glass-a), 0.86));
+}
+html[data-quality="1"] {
+  --pblur-effective: min(var(--pblur), 8px);
+}
+html.lite .backdrop-blur-sm,
+html.lite .backdrop-blur-md,
+html.lite .backdrop-blur-xl,
+html[data-quality="2"] .backdrop-blur-sm,
+html[data-quality="2"] .backdrop-blur-md,
+html[data-quality="2"] .backdrop-blur-xl {
+  backdrop-filter: none !important;
 }
 /* very clear glass: text gets a soft shadow so it reads on any background */
 html[data-design="studio"].thin-glass .panel {

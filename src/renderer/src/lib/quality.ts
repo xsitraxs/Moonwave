@@ -3,8 +3,9 @@ import { getActivity, subscribeActivity } from "./activity";
 
 /**
  * Adaptive quality, as on the site (portfolio lib/quality.ts + QualityGovernor): level 0 = everything; 1 = the
- * decorative loops freeze where they are (grain, drift, boiling, pulses); 2 = also the heavier decorations go
- * (Now Playing haze layers, stars). The level lives on <html data-quality>. "auto" measures the real frame rate while
+ * decorative loops are reduced (grain, drift, boiling, pulses; Studio's LiquidField runs at ~15 FPS and glass blur is
+ * capped at 8 px); 2 = the heavier decorations go too (Studio's LiquidField holds a static frame, Now Playing haze,
+ * stars, and glass filters). The level lives on <html data-quality>. "auto" measures the real frame rate while
  * the window is active and steps down when the machine can't keep up (remembered per device, never back up within a
  * run); a manual level in the settings wins.
  */

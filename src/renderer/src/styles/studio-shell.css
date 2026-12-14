@@ -37,22 +37,29 @@
 }
 .s-glass {
   background: var(--glass);
-  backdrop-filter: blur(var(--pblur)) saturate(1.2);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur))) saturate(1.2);
   border: 1px solid var(--s-line);
 }
 /* a card over the page (dialogs): the glass, but solid enough that the page behind doesn't read through */
 .s-pop {
   background: rgba(var(--glass-rgb), 0.95);
-  backdrop-filter: blur(var(--pblur, 16px));
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur, 16px)));
   border: 1px solid var(--s-line);
 }
 html.lite .s-glass {
   backdrop-filter: none;
   background: rgba(var(--glass-rgb), max(var(--glass-a), 0.86));
 }
-html.lite .s-pop {
+html.lite .s-pop,
+html[data-quality="2"] .s-pop {
   backdrop-filter: none;
   background: rgba(var(--glass-rgb), 0.96);
+}
+html[data-quality="2"] .s-glass,
+html[data-quality="2"] .s-dock,
+html[data-quality="2"] .s-fullq-panel {
+  backdrop-filter: none;
+  background: rgba(var(--glass-rgb), max(var(--glass-a), 0.86));
 }
 html.thin-glass .s-glass {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
@@ -1258,10 +1265,9 @@ html[data-activity="blurred"] .s-eq i {
   box-shadow: inset 0 0 0 1px var(--s-line2);
 }
 html[data-design="studio"] .np-gap {
-  font-size: 11px;
   font-weight: 600;
-  letter-spacing: 0.16em;
-  text-transform: uppercase;
+  letter-spacing: 0;
+  text-transform: none;
   opacity: 1;
 }
 html[data-design="studio"] .np-line:not(.on) .np-gap {
@@ -1271,11 +1277,12 @@ html[data-design="studio"] .np-line:not(.on) .np-gap {
 /* settings groups are glass like the panels: the same opacity and blur knobs */
 html[data-design="studio"] .settings-card {
   background: var(--glass);
-  backdrop-filter: blur(var(--pblur)) saturate(1.2);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur))) saturate(1.2);
   border-color: var(--s-line);
   box-shadow: none;
 }
-html[data-design="studio"].lite .settings-card {
+html[data-design="studio"].lite .settings-card,
+html[data-quality="2"] .settings-card {
   backdrop-filter: none;
   background: rgba(var(--glass-rgb), max(var(--glass-a), 0.86));
 }
@@ -1286,13 +1293,14 @@ html[data-design="studio"].thin-glass .settings-card {
 /* menus, dialogs and popups float over everything: dense dark glass, not the see-through card of the pages */
 html[data-design="studio"] .float-card {
   background: rgba(17, 17, 21, 0.96);
-  backdrop-filter: blur(var(--pblur, 16px)) saturate(1.2);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur, 16px))) saturate(1.2);
   border: 1px solid var(--s-line2);
   border-radius: var(--r);
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.5);
   text-shadow: none;
 }
-html[data-design="studio"].lite .float-card {
+html[data-design="studio"].lite .float-card,
+html[data-quality="2"] .float-card {
   backdrop-filter: none;
 }
 html[data-design="studio"] .float-card.sketch::after {

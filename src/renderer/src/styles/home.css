@@ -313,7 +313,6 @@ html[data-design="studio"] .home-hero-body {
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
-  backdrop-filter: blur(6px);
 }
 .home-card-progress {
   position: absolute;
@@ -386,11 +385,18 @@ html[data-activity="blurred"] .social-eq i {
 .skip-notice {
   background: rgba(16, 16, 20, 0.92);
   border: 1px solid rgba(255, 255, 255, 0.1);
-  backdrop-filter: blur(18px);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur, 8px)));
 }
 html:not([data-design="studio"]) .skip-notice {
   background: var(--card, #1a1530);
   border-color: var(--card-edge, rgba(255, 255, 255, 0.15));
+}
+html.lite .skip-notice,
+html[data-quality="2"] .skip-notice {
+  backdrop-filter: none;
+}
+html[data-quality="2"] .home-card-badge {
+  backdrop-filter: none;
 }
 
 @media (prefers-reduced-motion: reduce) {

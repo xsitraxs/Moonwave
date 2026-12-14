@@ -1,111 +1,74 @@
 /* The full screen player. */
 
-/* a soft fade at the edges keeps the current lines in focus without making the first and last visible lines hard to read */
+/* Broad, soft edge fade: keep the first and last readable lines visible. */
 .np-lines {
-  mask-image: linear-gradient(to bottom, transparent 0, #000 6%, #000 94%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 6%, #000 94%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0, #000 15%, #000 85%, transparent 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0, #000 15%, #000 85%, transparent 100%);
   scrollbar-width: none;
 }
-.np-lines::-webkit-scrollbar {
-  display: none;
-}
-
+.np-lines::-webkit-scrollbar { display: none; }
 .np-line {
   display: block;
   width: 100%;
-  padding: 10px 14px 10px 18px;
+  padding: 9px 14px 9px 18px;
   margin-block: 4px;
-  border-radius: 8px;
+  border-radius: 9px;
   text-align: left;
-  font-size: clamp(21px, 2.2vw, 30px);
+  font-size: clamp(22px, 2.5vw, 34px);
   font-weight: 600;
   letter-spacing: -0.02em;
-  line-height: 1.32;
-  /* The lyrics stage provides a dark scrim; avoid heavy halos around the words. */
+  line-height: 1.35;
   color: rgba(255, 255, 255, 0.62);
   text-shadow: 0 1px 2px rgba(0, 0, 0, 0.3);
-  transition:
-    color var(--motion-slow-move),
-    filter var(--motion-slow-move),
-    opacity var(--motion-slow-move);
+  transform-origin: left center;
+  transition: opacity var(--motion-slow-move), color var(--motion-slow-move), transform var(--motion-slow-move), background-color var(--motion-slow-move);
 }
-/* fast rap: lines change in a blink, not with a 240 ms fade */
-.np-lines.fast .np-line {
-  transition-duration: var(--motion-fast);
-}
-.np-line.near {
-  filter: none;
-  color: rgba(255, 255, 255, 0.78);
-}
-.np-line.far {
-  filter: none;
-  color: rgba(255, 255, 255, 0.48);
-}
-.np-line:hover,
-.np-line:focus-visible {
-  filter: none;
-  color: #fff;
-}
-/* The row stays marked from its timestamp to the next one, independently of the word sweep. */
-.np-line[aria-current="true"],
-.lyrics-panel-line[aria-current="true"] {
+.np-lines.fast .np-line { transition-duration: var(--motion-fast); }
+.np-line.past { opacity: 0.35; color: rgba(255, 255, 255, 0.68); }
+.np-line.future { opacity: 0.48; }
+.np-line.future.far { opacity: 0.34; }
+.np-line.future.near { opacity: 0.65; color: rgba(255, 255, 255, 0.84); }
+.np-line:hover, .np-line:focus-visible { opacity: 1; color: #fff; }
+.np-line[aria-current="true"], .lyrics-panel-line[aria-current="true"] {
   position: relative;
-  background-color: rgba(var(--accent-rgb, 255, 255, 255), 0.11);
+  background-color: rgba(var(--accent-rgb, 255, 255, 255), 0.07);
   color: #fff;
   font-weight: 600;
+  opacity: 1;
 }
-/* the marker bar is its own straight stroke: an inset box-shadow followed the row's rounded corners and bent */
-.np-line[aria-current="true"]::before,
-.lyrics-panel-line[aria-current="true"]::before {
+.np-line[aria-current="true"] { transform: scale(1.02); }
+.np-line[aria-current="true"]::before, .lyrics-panel-line[aria-current="true"]::before {
   content: "";
   position: absolute;
   left: 6px;
-  top: 10px;
-  bottom: 10px;
-  width: 3px;
+  top: 22%;
+  bottom: 22%;
+  width: 2px;
   border-radius: 2px;
   background: var(--accent, var(--glow, #fff));
+  opacity: 0.65;
 }
-.lyrics-panel-line[aria-current="true"]::before {
-  left: 4px;
-  top: 6px;
-  bottom: 6px;
-}
+.lyrics-panel-line[aria-current="true"]::before { left: 4px; top: 6px; bottom: 6px; }
 @media (forced-colors: active) {
-  .np-line[aria-current="true"],
-  .lyrics-panel-line[aria-current="true"] {
-    outline: 2px solid Highlight;
-    outline-offset: -2px;
-  }
+  .np-line[aria-current="true"], .lyrics-panel-line[aria-current="true"] { outline: 2px solid Highlight; outline-offset: -2px; }
 }
 .np-line.on .w {
-  background-image: linear-gradient(90deg, #ffffff var(--k, 0%), rgba(255, 255, 255, 0.62) var(--k, 0%));
+  background-image: linear-gradient(90deg, #fff 0, #fff var(--k, 0%), rgba(255, 255, 255, 0.36) calc(var(--k, 0%) + 8%), rgba(255, 255, 255, 0.36) 100%);
   -webkit-background-clip: text;
   background-clip: text;
   color: transparent;
   text-shadow: none;
 }
-.np-gap {
-  font-size: 0.7em;
-  letter-spacing: 0.3em;
-  opacity: 0.6;
+.np-gap { display: inline-flex; gap: 0.55em; align-items: center; min-height: 1em; }
+.np-gap i { width: 7px; height: 7px; flex: none; border-radius: 50%; background: currentColor; opacity: 0.25; }
+.np-line.on .np-gap { color: rgba(var(--accent-rgb, 230, 230, 240), 0.95); }
+.np-line .w.bg { font-size: 0.78em; opacity: 0.85; font-style: italic; }
+.np-line.on .w.bg {
+  background-image: linear-gradient(90deg, rgba(var(--accent-rgb, 230, 230, 240), 0.95) 0, rgba(var(--accent-rgb, 230, 230, 240), 0.95) var(--k, 0%), rgba(255, 255, 255, 0.36) calc(var(--k, 0%) + 8%), rgba(255, 255, 255, 0.36) 100%);
+  -webkit-background-clip: text; background-clip: text; color: transparent;
 }
-.np-line.on .np-gap {
-  color: rgba(var(--accent-rgb, 230, 230, 240), 0.9);
-}
-/* an instrumental break, sung now: the mark breathes (paused with every other animation when the window is hidden) */
-@media (prefers-reduced-motion: no-preference) {
-  .np-line.on .np-gap {
-    animation: np-breath 1.6s ease-in-out infinite alternate;
-  }
-}
-@keyframes np-breath {
-  from {
-    opacity: 0.55;
-  }
-  to {
-    opacity: 1;
-  }
+@media (prefers-reduced-motion: reduce) {
+  .np-line { transition: none; }
 }
 
 /* studio: the full screen player covers the whole window, title bar too (it has its own) */
@@ -118,6 +81,7 @@
   opacity: 0;
   visibility: hidden;
   pointer-events: none;
+  content-visibility: hidden;
   transition:
     opacity var(--motion-slow-move),
     visibility 0s linear var(--motion-slow);
@@ -165,7 +129,7 @@
 /* ── Studio: one calm glass surface for the words, in the same colour temperature as the rest of the player ── */
 html[data-design="studio"] .lyrics-stage {
   padding: 16px 18px 12px;
-  border: 1px solid var(--s-line);
+  border: 1px solid color-mix(in srgb, var(--s-line) 70%, transparent);
   border-radius: 14px;
   /* The karaoke floor: the stage follows the user's glass setting (Settings → Appearance → panel opacity) but
      never goes under 0.88/0.78 — so the active line (#fff over the 0.11 accent tint) stays well past WCAG AAA
@@ -176,8 +140,8 @@ html[data-design="studio"] .lyrics-stage {
     rgba(var(--glass-rgb), max(var(--glass-a), 0.88)),
     rgba(var(--glass-rgb), max(var(--glass-a), 0.78))
   );
-  backdrop-filter: blur(var(--pblur)) saturate(1.15);
-  box-shadow: 0 18px 50px rgba(0, 0, 0, 0.28);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur))) saturate(1.15);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.16);
 }
 /* the old vertical gradient scrim (and the hard dark slab it made) belongs to the og design only */
 html[data-design="studio"] .lyrics-stage::before {
@@ -189,7 +153,7 @@ html[data-design="studio"] .lyrics-stage .np-line {
 /* the source line is a quiet footnote, not a second black panel */
 html[data-design="studio"] .lyrics-actions {
   padding: 10px 14px 2px 18px;
-  border-top: 1px solid var(--s-line);
+  border-top: 0;
   border-radius: 0;
   background: transparent;
   color: rgba(255, 255, 255, 0.52);
@@ -206,7 +170,7 @@ html[data-design="studio"] .lyrics-actions .s-btn:hover:not(:disabled) {
 html[data-design="studio"] .lyrics-search-surface {
   border: 1px solid var(--s-line);
   background: rgba(var(--glass-rgb), 0.88);
-  backdrop-filter: blur(var(--pblur)) saturate(1.15);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur))) saturate(1.15);
 }
 /* the fullscreen veil uses the same neutral glass ink as the panels, so a warm cover cannot leave a cold blue slab */
 html[data-design="studio"] .now-playing .np-scrim {
@@ -216,12 +180,25 @@ html[data-design="studio"] .now-playing .np-scrim[data-visualizer] {
   background: transparent;
 }
 html[data-design="studio"].lite .lyrics-stage,
-html[data-design="studio"].lite .lyrics-search-surface {
+html[data-design="studio"].lite .lyrics-search-surface,
+html[data-quality="2"] .lyrics-stage,
+html[data-quality="2"] .lyrics-search-surface {
   backdrop-filter: none;
   background: rgba(var(--glass-rgb), max(var(--glass-a), 0.88));
 }
 html[data-design="studio"].thin-glass .lyrics-stage {
   text-shadow: 0 1px 3px rgba(0, 0, 0, 0.7);
+}
+.lyrics-timing { display: inline-flex; align-items: center; gap: 4px; }
+.lyrics-timing .s-btn { min-height: 26px; padding: 3px 7px; font-size: 11px; }
+.lyrics-timing-value { min-width: 42px; padding: 3px 2px; border-radius: 5px; color: var(--text); font-variant-numeric: tabular-nums; }
+.lyrics-timing-value:hover, .lyrics-timing-value:focus-visible { background: var(--s-hover); }
+@media (forced-colors: active) {
+  .np-line { color: CanvasText; text-shadow: none; }
+  .np-line[aria-current="true"] { color: HighlightText; background: Highlight; }
+  .np-line.on .w, .np-line.on .w.bg { background-image: none; color: CanvasText; }
+  .np-line.on[aria-current="true"] .w { color: HighlightText; }
+  .np-gap i { background: currentColor; }
 }
 
 /* ── The full screen cover is the play/pause button ── */
@@ -252,7 +229,7 @@ html[data-design="studio"].thin-glass .lyrics-stage {
   border-radius: 999px;
   border: 1px solid var(--s-line);
   background: rgba(var(--glass-rgb), 0.72);
-  backdrop-filter: blur(var(--pblur)) saturate(1.2);
+  backdrop-filter: blur(var(--pblur-effective, var(--pblur))) saturate(1.2);
   font-size: 12px;
   color: rgba(255, 255, 255, 0.55);
   pointer-events: auto;
@@ -262,6 +239,8 @@ html[data-design="studio"].thin-glass .lyrics-stage {
     background-color var(--motion-color),
     border-color var(--motion-color);
 }
+html.lite .s-next,
+html[data-quality="2"] .s-next { backdrop-filter: none; }
 .s-next:hover {
   color: var(--text);
   border-color: var(--s-line2);

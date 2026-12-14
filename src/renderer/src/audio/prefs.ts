@@ -1,6 +1,7 @@
 import { useSettings } from "@/state/settings";
 import { call, on } from "@/lib/sky";
 import * as engine from "./engine";
+import { setGraphicsStatus } from "@/lib/look";
 
 /**
  * Keeps the engine in step with the Settings screen: crossfade, the equalizer, the output device. The memory saver is
@@ -27,9 +28,13 @@ export function initAudioPrefs() {
     .then((info) => {
       engine.setMemorySaver(info.memorySaver);
       engine.setGraphicsStatus(info.graphics);
+      setGraphicsStatus(info.graphics);
     })
     .catch(() => undefined);
   // the GPU process died since the start (or Chromium fell back to software on its own): re-decide whether routing
   // is safe instead of handing the sound to a chain that can no longer carry it
-  on("graphics:status", (graphics) => engine.setGraphicsStatus(graphics));
+  on("graphics:status", (graphics) => {
+    engine.setGraphicsStatus(graphics);
+    setGraphicsStatus(graphics);
+  });
 }

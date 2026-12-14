@@ -152,7 +152,7 @@ function TrackRow({ track, index, current, playing, onPlay, focused }: Props) {
           tabIndex={-1}
           aria-label={playLabel}
           onClick={() => onPlay(index)}
-          className="relative h-full w-full overflow-hidden rounded-sm bg-[var(--paper)] ring-1 ring-inset ring-white/[0.06] transition-all group-hover:ring-white/20"
+          className="relative h-full w-full overflow-hidden rounded-sm bg-[var(--paper)] ring-1 ring-inset ring-white/[0.06] transition-[box-shadow] group-hover:ring-white/20"
         >
           {track.artworkUrl && <img src={artwork(track.artworkUrl, "large") ?? undefined} alt="" loading="lazy" decoding="async" className="h-full w-full object-cover" draggable={false} />}
           <span aria-hidden="true" className="absolute inset-0 grid place-items-center bg-black/45 text-white opacity-0 transition-opacity group-hover:opacity-100">

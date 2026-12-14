@@ -81,7 +81,7 @@ function PlaylistTile({ playlist, onOpen }: { playlist: Playlist; onOpen: () => 
   return (
     <button type="button" onClick={onOpen} title={`${playlist.title} — ${playlist.user.username}`} className="group min-w-0 text-left">
       {/* the same cover standard as the home cards: the quiet rim light, the hover zoom and the darkening */}
-      <span className="relative block aspect-square overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/[0.06] transition-all duration-200 group-hover:ring-white/20">
+      <span className="relative block aspect-square overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/[0.06] transition-[box-shadow] duration-200 group-hover:ring-white/20">
         {playlist.artworkUrl ? (
           <img src={artwork(playlist.artworkUrl, "t300x300") ?? undefined} alt="" loading="lazy" decoding="async" draggable={false} className="h-full w-full object-cover transition-transform duration-300 motion-safe:group-hover:scale-[1.03]" />
         ) : (

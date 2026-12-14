@@ -60,13 +60,13 @@ function CardProgress() {
   const pct = durationS > 0 ? Math.max(0, Math.min(100, (position / durationS) * 100)) : 0;
   return (
     <span className="home-card-progress" aria-hidden="true">
-      <i style={{ width: `${pct}%` }} />
+      <i style={{ width: "100%", transform: `scaleX(${pct / 100})`, transformOrigin: "left" }} />
     </span>
   );
 }
 
 /** the round buttons on a card's cover: one size, one glass */
-const COVER_BUTTON = "absolute grid h-8 w-8 place-items-center rounded-full bg-black/60 backdrop-blur-md transition-all duration-200";
+const COVER_BUTTON = "absolute grid h-8 w-8 place-items-center rounded-full border border-white/15 bg-black/75 transition-opacity duration-200";
 
 function Card({ cover, title, sub, on, playing, badge, track, progress, onClick }: { cover: string | null; title: string; sub: string; on?: boolean; playing?: boolean; badge?: string; track?: Track; progress?: number; onClick: () => void }) {
   const t = useT();
@@ -76,7 +76,7 @@ function Card({ cover, title, sub, on, playing, badge, track, progress, onClick 
   const openMenu = useUi((s) => s.openMenu);
   return (
     <div className="home-card group min-w-0">
-      <div className="relative block aspect-square overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/[0.06] transition-all duration-200 group-hover:ring-white/20">
+      <div className="relative block aspect-square overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/[0.06] transition-[box-shadow] duration-200 group-hover:ring-white/20">
         <button type="button" onClick={onClick} aria-label={`${title} — ${sub}`} className="block h-full w-full cursor-pointer">
           {cover ? (
             <img
@@ -93,10 +93,10 @@ function Card({ cover, title, sub, on, playing, badge, track, progress, onClick 
         </button>
         <span aria-hidden="true" className="pointer-events-none absolute inset-0 bg-black/25 opacity-0 transition-opacity motion-color group-hover:opacity-100 group-focus-within:opacity-100" />
         {badge && <span className="home-card-badge">{badge}</span>}
-        {on ? <CardProgress /> : progress !== undefined && progress > 0 && <span className="home-card-progress" aria-hidden="true"><i style={{ width: `${Math.min(100, progress * 100)}%` }} /></span>}
+        {on ? <CardProgress /> : progress !== undefined && progress > 0 && <span className="home-card-progress" aria-hidden="true"><i style={{ width: "100%", transform: `scaleX(${Math.min(100, progress * 100) / 100})`, transformOrigin: "left" }} /></span>}
         <span
           aria-hidden="true"
-          className={`s-pp pointer-events-none absolute bottom-2.5 right-2.5 h-9 w-9 shadow-md transition-all duration-200 ${
+          className={`s-pp pointer-events-none absolute bottom-2.5 right-2.5 h-9 w-9 shadow-md transition-[opacity,transform] duration-200 ${
             on ? "opacity-100" : "translate-y-1 opacity-0 group-hover:translate-y-0 group-hover:opacity-100 group-focus-within:translate-y-0 group-focus-within:opacity-100"
           }`}
         >

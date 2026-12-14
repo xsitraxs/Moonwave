@@ -2,7 +2,7 @@ import { lyricsEscape } from "@shared/lyricsChoice";
 import { useQuery } from "@tanstack/react-query";
 import { hasLyricsWords, lyricsPhase } from "@shared/lyricsState";
 import { animate, AnimatePresence, motion, useMotionValue, useReducedMotion } from "framer-motion";
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
+import { createContext, memo, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type Ref } from "react";
 import { artwork, isLocalTrack, type Lyrics, type Playlist, type Track } from "@shared/types";
 import { currentTime } from "@/audio/engine";
 import { acquireAudioConsumer, getAudioFrame } from "@/lib/audioFrame";
@@ -11,10 +11,11 @@ import { useT } from "@/i18n";
 import { enter, exit, slowMove } from "@/lib/motion";
 import { REST_AFTER_MS, restingDelay } from "@/lib/resting";
 import { accentRgbNow } from "@/lib/look";
-import { usePlayingLoop } from "@/lib/playingLoop";
+import { subscribeFrame30, usePlayingLoop } from "@/lib/playingLoop";
 import { duration } from "@/lib/format";
 import { getActivity, subscribeActivity } from "@/lib/activity";
 import { fastLines, lineIndexAt, sweep, wordProgress } from "@/lib/lyricsTiming";
+import { lyricsTime } from "@/lib/lyricsOffset";
 import { player, useCurrentTrack, usePlayer, usePosition, useStreamTrack } from "@/state/player";
 import { useNav, type Route } from "@/state/nav";
 import { useRoom } from "@/state/room";
@@ -40,6 +41,29 @@ import { call } from "@/lib/sky";
 import Waveform from "./Waveform";
 
 const BANDS = 48;
+const LyricsOffsetContext = createContext<{ offset: number; setOffset: (value: number) => void }>({ offset: 0, setOffset: () => undefined });
+
+const lyricsOffsets = new Map<number, number>();
+function LyricsOffsetSession({ trackId, children }: { trackId: number; children: ReactNode }) {
+  const [offset, setOffsetState] = useState(() => lyricsOffsets.get(trackId) ?? 0);
+  const setOffset = (value: number) => {
+    lyricsOffsets.set(trackId, value);
+    setOffsetState(value);
+  };
+  return <LyricsOffsetContext.Provider value={{ offset, setOffset }}>{children}</LyricsOffsetContext.Provider>;
+}
+
+function LyricsTimingControl() {
+  const t = useT();
+  const { offset, setOffset } = useContext(LyricsOffsetContext);
+  return (
+    <div className="lyrics-timing" role="group" aria-label={t.lyricsTiming}>
+      <button type="button" className="s-btn" aria-label={t.lyricsTimingMinus} onClick={() => setOffset(Math.round((offset - 0.2) * 10) / 10)}>-0.2s</button>
+      <button type="button" className="lyrics-timing-value" aria-label={t.lyricsTimingReset} onClick={() => setOffset(0)}>{offset > 0 ? "+" : ""}{offset.toFixed(1)}s</button>
+      <button type="button" className="s-btn" aria-label={t.lyricsTimingPlus} onClick={() => setOffset(Math.round((offset + 0.2) * 10) / 10)}>+0.2s</button>
+    </div>
+  );
+}
 
 /**
  * The cover's corner radius. The halo's ray track is this plus the gap: the outward offset of a rounded square is
@@ -528,16 +552,17 @@ const Stage = memo(function Stage({ track, sound, studio = false }: { track: Tra
 
 /**
  * Synced words, big: the line being sung lights up word by word (timed by word length — the words come with line
- * times only), the lines around it soften with distance. It follows the song unless you scrolled in the last 4 s; a
- * click on a line jumps there.
+ * times only), the lines around it soften with distance. Manual scrolling is respected while the active line is far
+ * from its follow position; a button returns to the current line, and clicking a line seeks directly to it.
  */
 const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyrics["synced"]> }) {
   const t = useT();
-  const studioWords = useSettings((s) => s.prefs.look.design === "studio");
+  const { offset } = useContext(LyricsOffsetContext);
   const still = useReducedMotion() ?? false;
   const box = useRef<HTMLDivElement>(null);
   const userScroll = useRef(0);
-  const [at, setAt] = useState(() => lineIndexAt(lines, currentTime()));
+  const awayUpdateRaf = useRef(0);
+  const [at, setAt] = useState(() => lineIndexAt(lines, lyricsTime(currentTime(), offset)));
   // the lit line and the "scrolled away" hint as refs too: the paint loop runs on every frame and must not schedule
   // a React update when nothing changed
   const atRef = useRef(at);
@@ -547,7 +572,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
   // the current line's word spans, kept between ticks: a querySelector every frame adds up at 60 a second; the rows
   // are rebuilt only with new lyrics (checked by lines) and a replaced node is caught by the connection check; a line
   // without words (an instrumental break) is remembered as such instead of re-asked every frame
-  const spansOf = useRef<{ lines: NonNullable<Lyrics["synced"]>; at: number; spans: NodeListOf<HTMLElement> | null } | null>(null);
+  const spansOf = useRef<{ lines: NonNullable<Lyrics["synced"]>; at: number; spans: NodeListOf<HTMLElement> | null; dots: NodeListOf<HTMLElement> | null } | null>(null);
   // the --k last written per span: re-writing the same value on every frame forces style recalcs for nothing
   const lastK = useRef<number[] | null>(null);
   // the first scroll after new lyrics land is a jump, not a glide from wherever the last track was left
@@ -565,27 +590,58 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     setScrolledAway(away);
   };
 
+  const updateAwayFromCurrent = () => {
+    const el = box.current;
+    if (!el || atRef.current < 0 || userScroll.current === 0) return;
+    const row = el.querySelector<HTMLElement>(`[data-line="${atRef.current}"]`);
+    if (!row) return;
+    const rowRect = row.getBoundingClientRect();
+    const boxRect = el.getBoundingClientRect();
+    const visible = rowRect.bottom > boxRect.top && rowRect.top < boxRect.bottom;
+    const targetY = boxRect.top + boxRect.height * 0.32;
+    markAway(!visible || Math.abs(rowRect.top + rowRect.height / 2 - targetY) > 80);
+  };
+  const scheduleAwayUpdate = () => {
+    if (awayUpdateRaf.current) return;
+    awayUpdateRaf.current = requestAnimationFrame(() => {
+      awayUpdateRaf.current = 0;
+      updateAwayFromCurrent();
+    });
+  };
+  useEffect(() => () => cancelAnimationFrame(awayUpdateRaf.current), []);
+
   const paint = () => {
-    const now = currentTime();
+    const now = lyricsTime(currentTime(), offset);
     const cur = lineIndexAt(lines, now);
     markAt(cur);
-    if (cur >= 0 && Date.now() - userScroll.current >= 4000) markAway(false);
     if (cur < 0) {
       lastK.current = null;
       return;
     }
     const cache = spansOf.current;
     let spans: NodeListOf<HTMLElement> | null;
-    if (cache && cache.lines === lines && cache.at === cur && (cache.spans === null || cache.spans[0]!.isConnected)) {
+    let dots: NodeListOf<HTMLElement> | null;
+    const cachedNode = cache?.spans?.[0] ?? cache?.dots?.[0];
+    if (cache && cache.lines === lines && cache.at === cur && (!cachedNode || cachedNode.isConnected)) {
       spans = cache.spans;
+      dots = cache.dots;
     } else {
       const row = box.current?.querySelector<HTMLElement>(`[data-line="${cur}"]`);
       const found = row?.querySelectorAll<HTMLElement>(".w");
       spans = found?.length ? found : null;
-      spansOf.current = { lines, at: cur, spans };
+      dots = row?.querySelectorAll<HTMLElement>(".np-gap i") ?? null;
+      spansOf.current = { lines, at: cur, spans, dots };
       lastK.current = null;
     }
-    if (!spans) return;
+    if (!spans) {
+      if (!still && dots?.length) {
+        const start = lines[cur]!.t;
+        const end = lines[cur + 1]?.t ?? start + 5;
+        const progress = Math.max(0, Math.min(1, (now - start) / Math.max(0.1, end - start)));
+        dots.forEach((dot, i) => { dot.style.opacity = progress >= (i + 1) / dots.length ? "0.95" : "0.25"; });
+      }
+      return;
+    }
     const timed = lines[cur]!.words;
     // the source's own word times when it has them (a small lead only), else shared out by word length
     let k = timed?.length
@@ -602,15 +658,14 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
     lastK.current = k;
   };
 
-  // while the song plays the light moves with it: every frame (reduced motion: 4 times a second) with the window in
-  // front, 15 times a second behind another one, and not at all when paused or hidden — then a seek still repaints
-  // via the subscription below
+  // While active, the shared ticker updates the word sweep at 30 FPS. Reduced motion and blurred windows use a
+  // slower interval; paused playback repaints only on a seek, and unmounting lyrics stops every timer.
   useEffect(() => {
-    let raf = 0;
+    let offFrame: (() => void) | null = null;
     let slow = 0;
     const stop = () => {
-      if (raf) cancelAnimationFrame(raf);
-      raf = 0;
+      offFrame?.();
+      offFrame = null;
       if (slow) window.clearInterval(slow);
       slow = 0;
     };
@@ -618,15 +673,8 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
       stop();
       if (usePlayer.getState().status !== "playing") return;
       const activity = getActivity();
-      if (activity === "active" && !still) {
-        const tick = () => {
-          paint();
-          raf = requestAnimationFrame(tick);
-        };
-        raf = requestAnimationFrame(tick);
-      } else if (activity === "active" || activity === "blurred") {
-        slow = window.setInterval(paint, still ? 250 : 66);
-      }
+      if (activity === "active" && !still) offFrame = subscribeFrame30(paint);
+      else if (activity === "active" || activity === "blurred") slow = window.setInterval(paint, still ? 250 : 66);
     };
     sync();
     const offActivity = subscribeActivity(sync);
@@ -637,7 +685,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
       offPlayer();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, still]);
+  }, [lines, still, offset]);
   // paused, a seek still moves the light; new times show at once
   useEffect(() => {
     const first = requestAnimationFrame(paint);
@@ -647,7 +695,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
       off();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [lines, still]);
+  }, [lines, still, offset]);
 
   const jumpToCurrent = () => {
     userScroll.current = 0;
@@ -659,7 +707,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
 
   useEffect(() => {
     const el = box.current;
-    if (!el || at < 0 || Date.now() - userScroll.current < 4000) return;
+    if (!el || at < 0 || awayRef.current) return;
     const row = el.querySelector<HTMLElement>(`[data-line="${at}"]`);
     if (!row) return;
     const top = row.offsetTop - el.clientHeight * 0.32 + row.offsetHeight / 2;
@@ -676,23 +724,27 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
   useLayoutEffect(() => {
     paint();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [at, lines, still]);
+  }, [at, lines, still, offset]);
 
   return (
     <div className="relative h-full min-h-0 w-full">
       <div
         ref={box}
+        onScroll={scheduleAwayUpdate}
+        onPointerDown={() => { userScroll.current = Date.now(); }}
         onWheel={() => {
           userScroll.current = Date.now();
-          markAway(true);
+          scheduleAwayUpdate();
         }}
+        onTouchStart={() => { userScroll.current = Date.now(); }}
+        onTouchEnd={scheduleAwayUpdate}
         onKeyDown={(e) => {
           // Space would "click" a focused row (seeking to it); here it only pauses the follow
           if (e.code === "Space") e.preventDefault();
           // arrow keys and friends scroll this list natively, without a wheel event: they pause the follow too
           if (["ArrowUp", "ArrowDown", "PageUp", "PageDown", "Home", "End"].includes(e.key) || e.code === "Space") {
             userScroll.current = Date.now();
-            markAway(true);
+            scheduleAwayUpdate();
           }
         }}
         className={`np-lines relative h-full overflow-y-auto pr-2${fast ? " fast" : ""}`}
@@ -700,8 +752,9 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
       >
         <div className="h-[32%]" />
         {lines.map((l, i) => {
-          const d = Math.abs(i - at);
           const active = i === at;
+          const past = at >= 0 && i < at;
+          const distance = i - at;
           return (
             <button
               key={`${l.t}-${i}`}
@@ -711,9 +764,9 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
               onClick={() => {
                 userScroll.current = 0;
                 markAway(false);
-                player.seek(l.t);
+                player.seek(Math.max(0, l.t - offset));
               }}
-              className={`np-line ${active ? "on" : d === 1 ? "near" : d > 2 ? "far" : ""}`}
+              className={`np-line ${active ? "on" : past ? "past" : `future${distance === 1 ? " near" : distance > 2 ? " far" : ""}`}`}
             >
               {l.words?.length ? (
                 active ? (
@@ -747,7 +800,7 @@ const SweepLines = memo(function SweepLines({ lines }: { lines: NonNullable<Lyri
                   words[i]!.join(" ")
                 )
               ) : (
-                <span className="np-gap">{studioWords ? t.instrumentalShort : "♪"}</span>
+                <span className="np-gap" aria-label={t.instrumentalShort}><i /><i /><i /></span>
               )}
             </button>
           );
@@ -1124,11 +1177,12 @@ function StudioFull() {
           ) : (
             <div className={`lyrics-stage relative flex min-h-0 w-full max-w-[640px] flex-col ${tab === "lyrics" ? "" : "hidden"}`}>
               <div className="min-h-0 flex-1">
-                <Words key={track.id} track={track} onSearch={() => openSearch("search")} onOwn={() => openSearch("own")} searchRef={searchAction} />
+                {tab === "lyrics" && <Words key={track.id} track={track} onSearch={() => openSearch("search")} onOwn={() => openSearch("own")} searchRef={searchAction} />}
               </div>
               {!words.isPending && hasWordsNow && (
                 <div className="lyrics-actions flex shrink-0 flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
                   <LyricsSource lyrics={words.data} syncing={words.syncing} />
+                  <LyricsTimingControl />
                   <button ref={searchAction} type="button" className="s-btn ml-auto" onClick={() => openSearch("search")}>
                     {t.lyricsWrong}
                   </button>
@@ -1190,7 +1244,8 @@ function StudioFull() {
 
 function Full() {
   const studioFull = useSettings((s) => s.prefs.look.design === "studio");
-  return studioFull ? <StudioFull /> : <OgFull />;
+  const trackId = useCurrentTrack()?.id ?? 0;
+  return <LyricsOffsetSession key={trackId} trackId={trackId}>{studioFull ? <StudioFull /> : <OgFull />}</LyricsOffsetSession>;
 }
 
 function OgFull() {
@@ -1263,6 +1318,7 @@ function OgFull() {
                 {!words.isPending && hasWordsNow && (
                   <div className="lyrics-actions flex flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
                     <LyricsSource lyrics={words.data} syncing={words.syncing} />
+                    <LyricsTimingControl />
                     <button ref={searchAction} type="button" className="s-btn" onClick={() => openSearch("search")}>{t.lyricsWrong}</button>
                   </div>
                 )}

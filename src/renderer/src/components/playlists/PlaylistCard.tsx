@@ -28,7 +28,7 @@ function PlaylistCard({ playlist, index }: { playlist: Playlist; index: number }
         onClick={() => go({ name: "playlist", id: playlist.id })}
         className="cv-card group relative flex min-w-0 flex-col gap-2.5 rounded-[var(--r)] p-2 text-left transition-colors motion-color hover:bg-white/[0.04]"
       >
-        <span className="relative block aspect-square w-full overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/10 transition-all duration-200 group-hover:ring-white/20">
+        <span className="relative block aspect-square w-full overflow-hidden rounded-[var(--r2)] bg-white/[0.06] ring-1 ring-inset ring-white/10 transition-[box-shadow] duration-200 group-hover:ring-white/20">
           <PlaylistCover playlist={playlist} size="t300x300" />
         </span>
         <span className="min-w-0 px-1 pb-1">
