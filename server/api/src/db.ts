@@ -106,6 +106,8 @@ CREATE TABLE IF NOT EXISTS themes (
   hidden INTEGER NOT NULL DEFAULT 0,    -- by a moderator, or by reports until one looks
   published INTEGER NOT NULL DEFAULT 0  -- shown once its preview is uploaded
 );
+-- Files of expired drafts whose rows were deleted; retained until disk removal succeeds.
+CREATE TABLE IF NOT EXISTS theme_cleanup_files (name TEXT PRIMARY KEY);
 CREATE INDEX IF NOT EXISTS themes_new ON themes (published, hidden, created);
 CREATE INDEX IF NOT EXISTS themes_top ON themes (published, hidden, likes);
 -- "my themes" in the workshop, and taking everything with it when a device is deleted

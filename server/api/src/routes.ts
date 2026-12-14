@@ -640,13 +640,6 @@ function sniff(b: Buffer): string | null {
 }
 const EXT: Record<string, string> = { "image/png": "png", "image/jpeg": "jpg", "image/gif": "gif", "image/webp": "webp", "video/mp4": "mp4", "video/webm": "webm" };
 
-function ownTheme(c: Ctx) {
-  const d = me(c);
-  const t = themeRow(c.params[0]!);
-  if (t.author !== d.id) fail(403, "not your theme");
-  return t;
-}
-
 // A process-wide queue covers the quota check, write, row update and cleanup together. Count actual files,
 // including orphaned files left by a crash; never subtract the old file before the replacement is on disk.
 // Deployments must run a single API writer for this data directory (as in the supplied compose setup).
@@ -669,9 +662,19 @@ async function checkThemeQuota(bytes: number) {
   if (used + bytes > THEME_QUOTA) fail(507, "theme storage quota reached");
 }
 
+/** Authenticate before waiting, then recheck the row and mark activity under the same lock as cleanup. */
+async function beginThemeUpload(c: Ctx): Promise<Row[string]> {
+  const device = me(c);
+  return withThemeWrite(async () => {
+    const theme = themeRow(c.params[0]!);
+    if (theme.author !== device.id) fail(403, "not your theme");
+    run("UPDATE themes SET draft_updated = ? WHERE id = ? AND published = 0", Date.now(), theme.id);
+    return theme.author;
+  });
+}
+
 async function putBackground(c: Ctx) {
-  const owner = ownTheme(c).author;
-  run("UPDATE themes SET draft_updated = ? WHERE id = ? AND published = 0", Date.now(), c.params[0]!);
+  const owner = await beginThemeUpload(c);
   const body = await readBody(c.req, 25 * 1024 * 1024);
   const type = sniff(body) ?? fail(415, "png, jpeg, gif, webp, mp4 or webm only");
   await saveThemeFile(c, body, type, "bg", owner);
@@ -679,8 +682,7 @@ async function putBackground(c: Ctx) {
 
 /** The preview is the last step of making a theme: with it the theme shows in the workshop. */
 async function putPreview(c: Ctx) {
-  const owner = ownTheme(c).author;
-  run("UPDATE themes SET draft_updated = ? WHERE id = ? AND published = 0", Date.now(), c.params[0]!);
+  const owner = await beginThemeUpload(c);
   const body = await readBody(c.req, 1.5 * 1024 * 1024);
   const type = sniff(body);
   if (!type?.startsWith("image/") || type === "image/gif") fail(415, "png, jpeg or webp only");
@@ -783,13 +785,22 @@ async function removeThemeFiles(id: string): Promise<void> {
 export async function pruneThemeDrafts(now = Date.now()): Promise<void> {
   await withThemeWrite(async () => {
     const cutoff = now - 48 * HOUR;
-    const drafts = all("SELECT id, bg, preview FROM themes WHERE published = 0 AND draft_updated < ?", cutoff);
+    const drafts = all("SELECT id FROM themes WHERE published = 0 AND draft_updated < ?", cutoff);
     for (const draft of drafts) {
-      try {
-        for (const name of [draft.bg, draft.preview]) {
-          if (name) await rm(join(DATA, "themes", String(name)), { force: true });
+      // Atomically claim the still-inactive draft before touching its files. Persist names for retries after a crash
+      // or a disk error; a no-longer-eligible row yields no files to remove.
+      tx(() => {
+        const removed = one("DELETE FROM themes WHERE id = ? AND published = 0 AND draft_updated < ? RETURNING bg, preview", draft.id, cutoff);
+        if (!removed) return;
+        for (const name of [removed.bg, removed.preview]) {
+          if (name) run("INSERT OR IGNORE INTO theme_cleanup_files (name) VALUES (?)", String(name));
         }
-        run("DELETE FROM themes WHERE id = ? AND published = 0 AND draft_updated < ?", draft.id, cutoff);
+      });
+    }
+    for (const file of all("SELECT name FROM theme_cleanup_files")) {
+      try {
+        await rm(join(DATA, "themes", String(file.name)), { force: true });
+        run("DELETE FROM theme_cleanup_files WHERE name = ?", file.name);
       } catch (e) { console.error("theme draft cleanup:", e); }
     }
   });
