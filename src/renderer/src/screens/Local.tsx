@@ -47,8 +47,12 @@ export default function Local() {
   const drop = (e: DragEvent) => {
     e.preventDefault();
     setOver(false);
-    const paths = [...e.dataTransfer.files].map((file) => window.sky.pathOf(file)).filter(Boolean);
-    if (paths.length) void added(() => call("local:addPaths", paths));
+    const files = [...e.dataTransfer.files];
+    if (files.length) void added(async () => {
+      const result = await window.sky.addDroppedFiles(files);
+      if (!result.ok) throw new Error(result.error.message);
+      return result.data;
+    });
   };
 
   return (

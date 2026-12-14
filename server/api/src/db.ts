@@ -57,9 +57,15 @@ CREATE INDEX IF NOT EXISTS messages_sender_state ON messages (sender, id DESC) W
 CREATE TABLE IF NOT EXISTS listening (
   track_id INTEGER PRIMARY KEY,
   at INTEGER NOT NULL,
-  plays INTEGER NOT NULL DEFAULT 1      -- in the last day (counting restarts after a quiet day)
+  plays INTEGER NOT NULL DEFAULT 1      -- legacy aggregate; rolling counts now use listening_events
 );
 CREATE INDEX IF NOT EXISTS listening_at ON listening (at);
+-- Bounded hourly counters; the first hour partially overlaps the rolling window.
+CREATE TABLE IF NOT EXISTS listening_buckets (
+  track_id INTEGER NOT NULL, at INTEGER NOT NULL, plays INTEGER NOT NULL DEFAULT 1,
+  PRIMARY KEY (track_id, at)
+);
+CREATE INDEX IF NOT EXISTS listening_buckets_at ON listening_buckets (at);
 CREATE TABLE IF NOT EXISTS pings (
   day TEXT NOT NULL,                    -- YYYY-MM-DD (UTC)
   install TEXT NOT NULL,                -- a random id per install; nothing else about the user
@@ -132,6 +138,14 @@ CREATE INDEX IF NOT EXISTS lyrics_status ON lyrics (status, created);
 
 // columns added after the first release (CREATE TABLE IF NOT EXISTS leaves existing tables as they were)
 const columns = (table: string) => (db.prepare(`PRAGMA table_info(${table})`).all() as { name: string }[]).map((c) => c.name);
+// A previous development build stored individual events; these cannot safely remain unbounded.
+db.exec("DROP TABLE IF EXISTS listening_events");
+if (!columns("themes").includes("draft_updated")) {
+  db.exec("ALTER TABLE themes ADD COLUMN draft_updated INTEGER NOT NULL DEFAULT 0; UPDATE themes SET draft_updated = created");
+}
+// Ordered current-track updates: session generation is allocated by the server, not the client clock.
+if (!columns("devices").includes("now_generation")) db.exec("ALTER TABLE devices ADD COLUMN now_generation INTEGER NOT NULL DEFAULT 0");
+if (!columns("devices").includes("now_seq")) db.exec("ALTER TABLE devices ADD COLUMN now_seq INTEGER NOT NULL DEFAULT 0");
 // what the app on this device can do, from its X-SC-Features header ("rooms"): invitations go only to apps that can join
 if (!columns("devices").includes("features")) db.exec("ALTER TABLE devices ADD COLUMN features TEXT NOT NULL DEFAULT ''");
 // a playlist from the sender's computer (JSON: title, ids); `track` is then its first track, which older apps show

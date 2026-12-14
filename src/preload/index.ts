@@ -2,6 +2,7 @@ import { contextBridge, ipcRenderer, webUtils, type IpcRendererEvent } from "ele
 import { EVENT_CHANNELS, INVOKE_CHANNELS, type EventMap, type SkyBridge } from "@shared/ipc";
 
 const invokable = new Set<string>(INVOKE_CHANNELS);
+invokable.delete("local:addPaths"); // Paths may only come from real File objects resolved inside preload.
 const events = new Set<string>(EVENT_CHANNELS);
 
 const bridge: SkyBridge = {
@@ -10,7 +11,10 @@ const bridge: SkyBridge = {
     if (!invokable.has(channel)) return Promise.reject(new Error(`blocked channel ${channel}`));
     return ipcRenderer.invoke(channel, ...args);
   },
-  pathOf: (file) => webUtils.getPathForFile(file),
+  addDroppedFiles(files) {
+    const paths = files.slice(0, 5000).map((file) => webUtils.getPathForFile(file)).filter(Boolean);
+    return ipcRenderer.invoke("local:addPaths", paths);
+  },
   on(channel, listener) {
     if (!events.has(channel)) throw new Error(`blocked channel ${channel}`);
     const wrapped = (_e: IpcRendererEvent, payload: EventMap[typeof channel]) => listener(payload);

@@ -5,6 +5,7 @@ import type { Look } from "@shared/ipc";
 import { sanitizeThemeCss } from "@shared/themeCss";
 import { cleanThemeLook, type Friends, type Message, type RoomInvite, type SocialProfile, type SocialStatus, type SocialTrack, type SocialUpdate, type ThemeLook, type WsPage, type WsReported, type WsSort, type WsThemeFull, type SharedPlaylist } from "@shared/social";
 import { ScError } from "./soundcloud";
+import { NowPublisher } from "./social-now";
 import { prefs } from "./store";
 import { JsonFile } from "./store/json-file";
 import { forgetSecret, getSecret, setSecret } from "./store/secrets";
@@ -24,6 +25,14 @@ let win: () => BrowserWindow | null = () => null;
 let profile: SocialProfile | null = null;
 let friends: Friends | null = null;
 let timer: ReturnType<typeof setInterval> | null = null;
+
+// Profile and identity changes cannot interleave their pause/drain/update/resume sequences.
+let identityWrites: Promise<void> = Promise.resolve();
+function serialIdentity<T>(work: () => Promise<T>): Promise<T> {
+  const result = identityWrites.then(work);
+  identityWrites = result.then(() => undefined, () => undefined);
+  return result;
+}
 
 // ---- small local state: where the last poll stopped, the install id for the count -------------------------------
 
@@ -94,10 +103,16 @@ export const joined = () => !!BASE && !!getSecret("socialSecret");
 export const friendSecret = () => getSecret("socialSecret");
 /** A friend code from a backup becomes this computer's (the old one, if any, stays among the sealed old secrets). */
 export async function adoptFriendSecret(secret: string) {
-  setSecret("socialSecret", secret);
-  profile = null;
-  friends = null;
-  await status().catch(() => undefined);
+  await serialIdentity(async () => {
+    await nowPublisher.pause();
+    nowSession = null;
+    try {
+      setSecret("socialSecret", secret);
+      profile = null;
+      friends = null;
+      await status().catch(() => undefined);
+    } finally { nowPublisher.resume(); }
+  });
 }
 /** the server's address and the device's secret, for a room's event stream (main/rooms.ts) */
 export const serverBase = () => BASE;
@@ -133,19 +148,34 @@ export async function join(name: string): Promise<SocialStatus> {
 }
 
 export async function updateProfile(patch: { name?: string; shareNow?: boolean }): Promise<SocialStatus> {
-  needProfile();
-  profile = await api<SocialProfile>("PUT", "/v1/me", { body: patch });
-  return { available: true, profile };
+  return serialIdentity(async () => {
+    needProfile();
+    if (patch.shareNow === undefined) {
+      profile = await api<SocialProfile>("PUT", "/v1/me", { body: patch });
+    } else {
+      await nowPublisher.pause();
+      nowSession = null;
+      try { profile = await api<SocialProfile>("PUT", "/v1/me", { body: patch }); }
+      finally { nowPublisher.resume(); }
+    }
+    return { available: true, profile };
+  });
 }
 
 export async function leave(): Promise<SocialStatus> {
-  if (joined()) await api("DELETE", "/v1/me");
-  // the profile is deleted on the server: no copy of its secret has any use left on this computer
-  forgetSecret("socialSecret");
-  profile = null;
-  friends = null;
-  localStore().patch({ since: 0, v: -1 });
-  return { available: !!BASE, profile: null };
+  return serialIdentity(async () => {
+    await nowPublisher.pause();
+    nowSession = null;
+    try {
+      if (joined()) await api("DELETE", "/v1/me");
+      // the profile is deleted on the server: no copy of its secret has any use left on this computer
+      forgetSecret("socialSecret");
+      profile = null;
+      friends = null;
+      localStore().patch({ since: 0, v: -1 });
+      return { available: !!BASE, profile: null };
+    } finally { nowPublisher.resume(); }
+  });
 }
 
 export async function getFriends(): Promise<Friends> {
@@ -192,13 +222,23 @@ export async function setState(id: number, state: "heard" | "liked" | "queued" |
   await api("POST", `/v1/messages/${id}/state`, { body: { state } });
 }
 
-let lastNow = "";
+let nowSession: { generation: number; seq: number } | null = null;
+const nowPublisher = new NowPublisher<SocialTrack | null>(async (track) => {
+  if (!nowSession) {
+    const session = await api<{ generation: number }>("POST", "/v1/me/now/session");
+    nowSession = { generation: session.generation, seq: 0 };
+  }
+  const session = nowSession;
+  try {
+    await api("PUT", "/v1/me/now", { body: { track, generation: session.generation, seq: ++session.seq } });
+  } catch (e) {
+    if (e instanceof ScError && e.message === "now session expired") nowSession = null;
+    throw e;
+  }
+});
 export async function now(track: SocialTrack | null) {
   if (!joined() || !profile?.shareNow) return;
-  const key = track ? String(track.id) : "";
-  if (key === lastNow) return;
-  lastNow = key;
-  await api("PUT", "/v1/me/now", { body: { track } }).catch(() => undefined);
+  await nowPublisher.update(track);
 }
 
 // ---- polling and pop-ups ------------------------------------------------------------------------------------------

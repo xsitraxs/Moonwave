@@ -149,3 +149,20 @@ both the old and new file until the replacement is saved. Existing data is not d
 These are application-level limits, not filesystem reservations: SQLite, its WAL, other data and temporary files use
 additional space, and multiple API processes must not write the same data directory. Operators should also enforce a
 filesystem/container volume quota, monitor free space and arrange backups/cleanup.
+
+Backups still use the shared 1 GiB quota and per-IP creation rate limit. These do not prevent a distributed actor
+from exhausting storage; operators need monitoring and additional admission controls. There is deliberately no
+persistent per-IP storage quota: it can block unrelated users behind NAT and follows a backup after an address changes.
+
+The listening endpoint uses hourly anonymous track counters, at most 100,000 distinct track/hour buckets. It includes
+the partially overlapping first hour, so counts may overestimate the last 24 hours by up to one hour. When the limit
+is reached, existing buckets continue counting but new buckets are not recorded until cleanup frees space. Earlier
+individual events from development builds are discarded on migration.
+
+Unpublished workshop drafts inactive for 48 hours are removed hourly, together with their referenced files. Failed
+file removals leave the draft in place for a later retry. A retry can still create a duplicate if publication succeeded
+but its response was lost.
+
+Ordered now-playing updates require the new server and client together. New clients acquire server-issued generations
+and sequences. Legacy clients can still send unversioned updates, but ordering cannot be guaranteed when a legacy and
+new client use the same device secret; a legacy update invalidates the new client's session, which it then renews.

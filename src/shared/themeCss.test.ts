@@ -256,3 +256,23 @@ test("a theme's @keyframes cannot collide with the app's own animations", () => 
   const other = css("@keyframes grain{to{color:#000}}.a{animation:grain 2s infinite}");
   assert.notStrictEqual(out, other);
 });
+
+test("timing functions with whitespace stay whole in animation and transition", () => {
+  for (const timing of ["cubic-bezier(.4, 0, .2, 1)", "steps(4, end)"]) {
+    const result = sanitizeThemeCss(`@keyframes pulse{to{color:red}}.a{animation:pulse 2s ${timing};transition:color 1s ${timing}}`);
+    assert.deepEqual(result.dropped, [], timing);
+    assert.match(result.css, /animation: tw-[a-z0-9]+-pulse/);
+    assert.ok(result.css.includes(`transition: color 1s ${timing}`));
+    assert.ok(result.css.includes(timing));
+  }
+  const result = sanitizeThemeCss("@keyframes end{to{color:red}}.a{animation:end 2s steps(4, end)}");
+  assert.match(result.css, /steps\(4, end\)/); // 'end' inside the function is not a keyframe name
+});
+
+test("timing functions cannot hide a second animation name or duration", () => {
+  for (const value of ["steps(4,end),cloud-drift 1s", "steps(4, end),cloud-drift 1s", "steps(4,end), cloud-drift 1s", "steps(4,end),cloud-drift 60s"]) {
+    const result = sanitizeThemeCss(`.a{animation:${value}}`);
+    assert.equal(result.css, "", value);
+    assert.ok(result.dropped.length);
+  }
+});

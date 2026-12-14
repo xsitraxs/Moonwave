@@ -1,4 +1,4 @@
-import { access, mkdir, readdir, rm, stat, writeFile } from "node:fs/promises";
+import { access, lstat, mkdir, readdir, rm, writeFile } from "node:fs/promises";
 import { basename, extname, join } from "node:path";
 import { app, dialog, protocol, shell, type BrowserWindow } from "electron";
 import type { MusicProvider } from "@shared/provider";
@@ -185,15 +185,11 @@ async function walk(dir: string, out: string[] = [], depth = 0): Promise<string[
     if (out.length >= MAX_FILES) break;
     const p = join(dir, e.name);
     try {
-      // a Dirent already says what a plain file or folder is; only a link needs its target looked at
+      // Only ordinary files and directories are traversed.
       if (e.isDirectory()) await walk(p, out, depth + 1);
       else if (e.isFile()) {
         if (AUDIO[extname(e.name).toLowerCase()]) out.push(p);
-      } else if (e.isSymbolicLink()) {
-        const target = await stat(p);
-        if (target.isDirectory()) await walk(p, out, depth + 1);
-        else if (AUDIO[extname(e.name).toLowerCase()]) out.push(p);
-      }
+      } // Symlinks are skipped: they may lead outside the selected folder or form cycles.
     } catch {
       /* unreadable: skipped */
     }
@@ -216,7 +212,8 @@ export async function addDroppedFiles(paths: string[]): Promise<number> {
   const expanded: string[] = [];
   for (const p of paths) {
     try {
-      expanded.push(...((await stat(p)).isDirectory() ? await walk(p) : [p]));
+      const entry = await lstat(p);
+      if (!entry.isSymbolicLink()) expanded.push(...(entry.isDirectory() ? await walk(p) : [p]));
     } catch {
       expanded.push(p);
     }
