@@ -150,12 +150,21 @@ async function deleteMe(c: Ctx) {
   const d = me(c);
   const room = rooms.roomOf(Number(d.id));
   if (room) rooms.leave(room.id, Number(d.id));
-  // the workshop's files go out together, and the device row only after: a half-deleted account is worse than one
-  // that is still there
-  await Promise.all(all("SELECT id FROM themes WHERE author = ?", d.id).map((t) => removeThemeFiles(String(t.id))));
-  const friends = all("SELECT a, b FROM friends WHERE a = ? OR b = ?", d.id, d.id).map((f) => (f.a === d.id ? Number(f.b) : Number(f.a)));
-  run("DELETE FROM devices WHERE id = ?", d.id);
-  bump(...friends);
+  // Under the theme lock so an upload in flight cannot write a file the cascade would orphan: the row, its file
+  // names (queued first, in the same transaction) and the device go together; the files are removed right after.
+  await withThemeWrite(async () => {
+    let names: string[] = [];
+    tx(() => {
+      // Read the friends before the cascade removes them, and queue the file names in the same transaction as the
+      // delete so a removal that fails is retried instead of leaking a file nobody references.
+      const friends = all("SELECT a, b FROM friends WHERE a = ? OR b = ?", d.id, d.id).map((f) => (f.a === d.id ? Number(f.b) : Number(f.a)));
+      names = all("SELECT bg, preview FROM themes WHERE author = ?", d.id).flatMap(themeFileNames);
+      queueThemeCleanup(names);
+      run("DELETE FROM devices WHERE id = ?", d.id);
+      bump(...friends);
+    });
+    await drainThemeCleanup(names);
+  });
   send(c.res, 204, null);
 }
 
@@ -703,10 +712,10 @@ async function saveThemeFile(c: Ctx, body: Buffer, type: string, which: "bg" | "
       if (which === "bg") run("UPDATE themes SET bg = ?, bg_type = ? WHERE id = ?", name, type, t.id);
       else run("UPDATE themes SET preview = ?, published = 1 WHERE id = ?", name, t.id);
     } catch (e) {
-      await safeUnlink(name);
+      await discardThemeFiles([name]);
       throw e;
     }
-    if (old) await safeUnlink(old);
+    if (old) await discardThemeFiles([old]);
   });
   send(c.res, 204, null);
 }
@@ -766,19 +775,35 @@ async function vote(c: Ctx, kind: "like" | "install" | "report") {
  * Everything the workshop writes to disk goes through the promises API: a background may be 25 MB, and a synchronous
  * write or stat would keep the one thread that answers every request busy for as long as the disk takes.
  */
-async function safeUnlink(name: string): Promise<void> {
-  try {
-    // force: a file that is already gone is what this wanted anyway
-    await rm(join(DATA, "themes", name), { force: true });
-  } catch {
-    /* not ours to remove, or the disk said no: the row is gone either way, and nobody may be kept waiting for it */
+/** The file names a theme row refers to, in bg then preview order. */
+function themeFileNames(row: Row): string[] {
+  return [row.bg ? String(row.bg) : "", row.preview ? String(row.preview) : ""].filter(Boolean);
+}
+
+/** Queue names for deletion inside the caller's transaction; a removal that fails is retried by pruneThemeDrafts. */
+function queueThemeCleanup(names: string[]): void {
+  for (const name of names) run("INSERT OR IGNORE INTO theme_cleanup_files (name) VALUES (?)", name);
+}
+
+/** Remove queued files (or just `names`), forgetting a name only once the disk says the file is gone. */
+async function drainThemeCleanup(names?: string[]): Promise<void> {
+  const files = names ? names.map((name) => ({ name })) : all("SELECT name FROM theme_cleanup_files");
+  for (const file of files) {
+    try {
+      await rm(join(DATA, "themes", String(file.name)), { force: true });
+      run("DELETE FROM theme_cleanup_files WHERE name = ?", file.name);
+    } catch (e) {
+      console.error("theme cleanup:", e);
+    }
   }
 }
 
-async function removeThemeFiles(id: string): Promise<void> {
-  const t = one("SELECT bg, preview FROM themes WHERE id = ?", id);
-  const files = [t?.bg ? String(t.bg) : "", t?.preview ? String(t.preview) : ""].filter(Boolean);
-  await Promise.all(files.map((f) => safeUnlink(f)));
+/** Delete files no row refers to anymore; one whose removal fails stays queued for the next cleanup run. */
+async function discardThemeFiles(names: string[]): Promise<void> {
+  const files = names.filter(Boolean);
+  if (!files.length) return;
+  queueThemeCleanup(files);
+  await drainThemeCleanup(files);
 }
 
 /** Expire abandoned drafts, never published themes. Shared lock prevents races with uploads. */
@@ -791,18 +816,10 @@ export async function pruneThemeDrafts(now = Date.now()): Promise<void> {
       // or a disk error; a no-longer-eligible row yields no files to remove.
       tx(() => {
         const removed = one("DELETE FROM themes WHERE id = ? AND published = 0 AND draft_updated < ? RETURNING bg, preview", draft.id, cutoff);
-        if (!removed) return;
-        for (const name of [removed.bg, removed.preview]) {
-          if (name) run("INSERT OR IGNORE INTO theme_cleanup_files (name) VALUES (?)", String(name));
-        }
+        if (removed) queueThemeCleanup(themeFileNames(removed));
       });
     }
-    for (const file of all("SELECT name FROM theme_cleanup_files")) {
-      try {
-        await rm(join(DATA, "themes", String(file.name)), { force: true });
-        run("DELETE FROM theme_cleanup_files WHERE name = ?", file.name);
-      } catch (e) { console.error("theme draft cleanup:", e); }
-    }
+    await drainThemeCleanup();
   });
 }
 setInterval(() => void pruneThemeDrafts().catch((e: unknown) => console.error("theme draft cleanup:", e)), HOUR).unref();
@@ -811,8 +828,16 @@ async function deleteTheme(c: Ctx) {
   const t = themeRow(c.params[0]!);
   if (!isAdmin(c) && t.author !== me(c).id) fail(403, "not your theme");
   await withThemeWrite(async () => {
-    await removeThemeFiles(String(t.id));
-    run("DELETE FROM themes WHERE id = ?", t.id);
+    let names: string[] = [];
+    tx(() => {
+      // The row goes first: an upload waiting for the lock rechecks ownership and finds nothing to write into, and
+      // the file names are queued in the same transaction as the delete.
+      const removed = one("DELETE FROM themes WHERE id = ? RETURNING bg, preview", t.id);
+      if (!removed) return;
+      names = themeFileNames(removed);
+      queueThemeCleanup(names);
+    });
+    await drainThemeCleanup(names);
   });
   send(c.res, 204, null);
 }

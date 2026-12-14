@@ -4,7 +4,7 @@
  * database is a throwaway folder, so nothing here touches real data.
  */
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -187,7 +187,7 @@ test("theme count limit survives concurrent creation", async () => {
 });
 
 test("theme storage quota accounts for orphaned files and concurrent uploads", async () => {
-  const { readdirSync, statSync, truncateSync, writeFileSync } = await import("node:fs");
+  const { statSync, truncateSync } = await import("node:fs");
   const owner = await device("file quota");
   const make = () => api("POST", "/v1/themes", { secret: owner.secret, body: { name: "quota", look: LOOK, css: "" } });
   const first = await make();
@@ -350,4 +350,72 @@ test("an active upload protects its draft and previous file while its body is in
     req.destroy();
     rmSync(path, { force: true });
   }
+});
+
+test("deleting a theme removes its files and queues a file that cannot be removed", async () => {
+  const owner = await device("delete retry owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "delete retry", look: LOOK, css: "" } });
+  const id = made.body.id as string;
+  const name = "delete-not-a-regular-file", path = join(testDataDir, "themes", name);
+  mkdirSync(path);
+  writeFileSync(join(path, "child"), "x");
+  db.prepare("UPDATE themes SET bg = ?, published = 1 WHERE id = ?").run(name, id);
+  try {
+    assert.equal((await api("DELETE", `/v1/themes/${id}`, { secret: owner.secret })).status, 204);
+    assert.equal(db.prepare("SELECT id FROM themes WHERE id = ?").get(id), undefined);
+    assert.ok(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name), "the failed removal is queued for retry");
+  } finally { rmSync(path, { recursive: true, force: true }); }
+  await pruneThemeDrafts();
+  assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name), undefined);
+});
+
+test("an upload that was already waiting on a theme the owner deleted does not leave an orphaned file", async () => {
+  const owner = await device("delete race owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "delete race", look: LOOK, css: "" } });
+  const id = made.body.id as string;
+  const dir = join(testDataDir, "themes");
+  const before = new Set(readdirSync(dir));
+  // Mark the draft stale first, so the upload's beginThemeUpload is what makes it fresh and visible in SQLite.
+  const stale = Date.now() - 49 * 3600000;
+  db.prepare("UPDATE themes SET draft_updated = ? WHERE id = ?").run(stale, id);
+  // Hold an upload after beginThemeUpload marked the draft active, so the delete runs while its body is in flight.
+  const req = request(`${BASE}/v1/themes/${id}/background`, { method: "PUT", headers: { authorization: `Bearer ${owner.secret}`, "x-test-ip": freshIp(), "content-length": PNG.length } });
+  const response = new Promise<number>((resolve, reject) => {
+    req.on("response", (res) => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+    req.on("error", reject);
+  });
+  req.write(PNG.subarray(0, 4));
+  try {
+    const deadline = Date.now() + 10_000;
+    while (Number((db.prepare("SELECT draft_updated FROM themes WHERE id = ?").get(id) as { draft_updated: number }).draft_updated) === stale) {
+      if (Date.now() > deadline) throw new Error("upload did not start");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal((await api("DELETE", `/v1/themes/${id}`, { secret: owner.secret })).status, 204);
+    req.end(PNG.subarray(4));
+    assert.equal(await response, 404, "the upload rechecks the row after the delete and finds nothing to write into");
+    assert.deepEqual(readdirSync(dir).filter((n) => !before.has(n)), []);
+  } finally {
+    req.destroy();
+  }
+});
+
+test("leaving removes the device's workshop files and retries the ones it could not remove", async () => {
+  const owner = await device("leave files owner");
+  for (const label of ["ok", "stuck"]) {
+    const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: label, look: LOOK, css: "" } });
+    db.prepare("UPDATE themes SET bg = ? WHERE id = ?").run(`leave-${label}.png`, made.body.id as string);
+  }
+  const dir = join(testDataDir, "themes");
+  writeFileSync(join(dir, "leave-ok.png"), PNG);
+  const stuck = join(dir, "leave-stuck.png");
+  mkdirSync(stuck);
+  writeFileSync(join(stuck, "child"), "x");
+  try {
+    assert.equal((await api("DELETE", "/v1/me", { secret: owner.secret })).status, 204);
+    assert.equal(existsSync(join(dir, "leave-ok.png")), false);
+    assert.ok(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get("leave-stuck.png"));
+  } finally { rmSync(stuck, { recursive: true, force: true }); }
+  await pruneThemeDrafts();
+  assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get("leave-stuck.png"), undefined);
 });
