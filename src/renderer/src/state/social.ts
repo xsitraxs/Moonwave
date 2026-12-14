@@ -126,13 +126,20 @@ export function initSocial() {
     useNav.getState().open("inbox", { name: "inbox" });
     useSocial.getState().openChat(code);
   });
-  // friends see what is playing (main sends it only when sharing is on)
-  usePlayer.subscribe((s, prev) => {
-    const t = s.queue[s.index];
-    if (t === prev.queue[prev.index] && s.status === prev.status) return;
+  // Resend after reconnect or a failed request, and keep long tracks live. Main coalesces and throttles successes.
+  const sendNow = () => {
     if (!useSocial.getState().status?.profile?.shareNow) return;
-    void call("social:now", t && s.status !== "paused" && s.status !== "idle" ? toSocial(t) : null).catch(() => undefined);
+    const s = usePlayer.getState();
+    const track = s.queue[s.index];
+    void call("social:now", track && s.status !== "paused" && s.status !== "idle" ? toSocial(track) : null).catch(() => undefined);
+  };
+  usePlayer.subscribe((s, prev) => {
+    if (s.queue[s.index] !== prev.queue[prev.index] || s.status !== prev.status) sendNow();
   });
+  useSocial.subscribe((s, prev) => {
+    if (s.status?.profile?.shareNow && (!prev.status?.profile?.shareNow || s.status.profile.code !== prev.status.profile.code)) sendNow();
+  });
+  window.setInterval(sendNow, 30_000);
   // a track heard for half a minute (or half of a short one) counts for "Listening on Moonwave" — once per play; main
   // sends it only with Moonwave's server in the build and "Share what I play" on
   let counted = "";

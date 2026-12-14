@@ -111,19 +111,37 @@ async function putMe(c: Ctx) {
   if (body.name !== undefined) run("UPDATE devices SET name = ? WHERE id = ?", text(body.name, 32, "name", false), d.id);
   if (body.shareNow !== undefined) {
     const on = body.shareNow === true;
-    run("UPDATE devices SET share_now = ?, now_track = CASE WHEN ? THEN now_track ELSE NULL END WHERE id = ?", on ? 1 : 0, on ? 1 : 0, d.id);
+    run("UPDATE devices SET share_now = ?, now_track = CASE WHEN ? THEN now_track ELSE NULL END, now_generation = now_generation + 1, now_seq = 0 WHERE id = ?", on ? 1 : 0, on ? 1 : 0, d.id);
   }
   if (body.name !== undefined) bumpFriendsOf(Number(d.id));
   getMe(c);
+}
+
+function startNowSession(c: Ctx) {
+  const d = me(c);
+  limit(`now-session:${d.id}`, 30, MIN);
+  const row = one("UPDATE devices SET now_generation = now_generation + 1, now_seq = 0 WHERE id = ? AND share_now = 1 RETURNING now_generation", d.id);
+  if (!row) return fail(409, "sharing is off");
+  send(c.res, 200, { generation: row.now_generation });
 }
 
 async function putNow(c: Ctx) {
   const d = me(c);
   limit(`now:${d.id}`, 30, MIN);
   const body = await readJson(c.req);
-  if (!d.share_now) return send(c.res, 204, null);
   const t = body.track ? JSON.stringify(track(body.track)) : null;
-  run("UPDATE devices SET now_track = ?, now_at = ? WHERE id = ?", t, Date.now(), d.id);
+  if (body.generation === undefined && body.seq === undefined) {
+    // Legacy clients have no ordering information. Invalidate newer sessions so they can re-establish theirs.
+    run("UPDATE devices SET now_track = ?, now_at = ?, now_generation = now_generation + 1, now_seq = 0 WHERE id = ? AND share_now = 1", t, Date.now(), d.id);
+  } else {
+    const generation = int(body.generation, 1, Number.MAX_SAFE_INTEGER, "generation");
+    const seq = int(body.seq, 1, Number.MAX_SAFE_INTEGER, "seq");
+    const current = one("SELECT share_now, now_generation FROM devices WHERE id = ?", d.id);
+    if (!current || !current.share_now) return send(c.res, 204, null);
+    if (current.now_generation !== generation) return fail(409, "now session expired");
+    // The generation and sequence are checked at the write, not only before reading the request body.
+    run("UPDATE devices SET now_track = ?, now_at = ?, now_seq = ? WHERE id = ? AND share_now = 1 AND now_generation = ? AND now_seq < ?", t, Date.now(), seq, d.id, generation, seq);
+  }
   send(c.res, 204, null);
 }
 
@@ -341,25 +359,36 @@ async function listened(c: Ctx) {
   const body = await readJson(c.req, 256);
   const id = int(body.id, 1, Number.MAX_SAFE_INTEGER, "id");
   const now = Date.now();
-  run(
-    `INSERT INTO listening (track_id, at, plays) VALUES (?, ?, 1)
-     ON CONFLICT(track_id) DO UPDATE SET plays = CASE WHEN at > ? THEN plays + 1 ELSE 1 END, at = excluded.at`,
-    id,
-    now,
-    now - DAY,
-  );
-  // a week is plenty to keep
+  const hour = Math.floor(now / HOUR) * HOUR;
+  tx(() => {
+    run(`INSERT INTO listening (track_id, at, plays) VALUES (?, ?, 1)
+         ON CONFLICT(track_id) DO UPDATE SET at = excluded.at`, id, now);
+    // Cap the number of distinct counters even when requests come from many addresses.
+    run(`INSERT INTO listening_buckets (track_id, at, plays)
+         SELECT ?, ?, 1 WHERE EXISTS (SELECT 1 FROM listening_buckets WHERE track_id = ? AND at = ?)
+           OR (SELECT COUNT(*) FROM listening_buckets) < 100000
+         ON CONFLICT(track_id, at) DO UPDATE SET plays = plays + 1`, id, hour, id, hour);
+  });
   if (Math.random() < 0.01) run("DELETE FROM listening WHERE at < ?", now - 7 * DAY);
   listeningCache = null;
   send(c.res, 204, null);
 }
+
+// Retain the partly overlapping hour, plus at most one cleanup interval during normal operation.
+setInterval(() => {
+  try { run("DELETE FROM listening_buckets WHERE at < ?", Math.floor((Date.now() - DAY) / HOUR) * HOUR); }
+  catch (e) { console.error("listening cleanup:", e); }
+}, HOUR).unref();
 
 let listeningCache: { at: number; body: unknown } | null = null;
 
 /** The latest tracks played in Moonwave (the last two days), newest first. */
 function listening(c: Ctx) {
   if (!listeningCache || Date.now() - listeningCache.at > 30_000) {
-    const rows = all("SELECT track_id, at, plays FROM listening WHERE at > ? ORDER BY at DESC LIMIT 30", Date.now() - 2 * DAY);
+    const now = Date.now();
+    const rows = all(`SELECT l.track_id, l.at,
+      (SELECT COALESCE(SUM(e.plays), 0) FROM listening_buckets e WHERE e.track_id = l.track_id AND e.at >= ?) AS plays
+      FROM listening l WHERE l.at > ? ORDER BY l.at DESC LIMIT 30`, Math.floor((now - DAY) / HOUR) * HOUR, now - 2 * DAY);
     listeningCache = { at: Date.now(), body: { tracks: rows.map((r) => ({ id: r.track_id, at: r.at, plays: r.plays })) } };
   }
   send(c.res, 200, listeningCache.body, { "cache-control": "public, max-age=30" });
@@ -535,7 +564,11 @@ const themeOut = (t: Row, extra: Record<string, unknown> = {}) => ({
 
 function optionalMe(c: Ctx): Row | null {
   const auth = String(c.req.headers.authorization ?? "");
-  return auth && !auth.startsWith("Admin ") ? me(c) : null;
+  if (!auth || auth.startsWith("Admin ")) return null;
+  try { return me(c); } catch (e) {
+    if (e instanceof HttpError && e.status === 401) return null;
+    throw e;
+  }
 }
 
 function listThemes(c: Ctx) {
@@ -581,13 +614,14 @@ async function createTheme(c: Ctx) {
   if (Number(one("SELECT COUNT(*) AS n FROM themes WHERE author = ?", d.id)?.n) >= 30) fail(409, "theme limit reached");
   const id = randomBytes(8).toString("base64url").slice(0, 10);
   run(
-    "INSERT INTO themes (id, author, name, description, look, css, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+    "INSERT INTO themes (id, author, name, description, look, css, created, draft_updated) VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
     id,
     d.id,
     text(body.name, 40, "name"),
     text(body.description, 300, "description", false),
     JSON.stringify(look(body.look)),
     checkCss(body.css),
+    Date.now(),
     Date.now(),
   );
   send(c.res, 201, { id });
@@ -637,6 +671,7 @@ async function checkThemeQuota(bytes: number) {
 
 async function putBackground(c: Ctx) {
   const owner = ownTheme(c).author;
+  run("UPDATE themes SET draft_updated = ? WHERE id = ? AND published = 0", Date.now(), c.params[0]!);
   const body = await readBody(c.req, 25 * 1024 * 1024);
   const type = sniff(body) ?? fail(415, "png, jpeg, gif, webp, mp4 or webm only");
   await saveThemeFile(c, body, type, "bg", owner);
@@ -645,6 +680,7 @@ async function putBackground(c: Ctx) {
 /** The preview is the last step of making a theme: with it the theme shows in the workshop. */
 async function putPreview(c: Ctx) {
   const owner = ownTheme(c).author;
+  run("UPDATE themes SET draft_updated = ? WHERE id = ? AND published = 0", Date.now(), c.params[0]!);
   const body = await readBody(c.req, 1.5 * 1024 * 1024);
   const type = sniff(body);
   if (!type?.startsWith("image/") || type === "image/gif") fail(415, "png, jpeg or webp only");
@@ -742,6 +778,23 @@ async function removeThemeFiles(id: string): Promise<void> {
   const files = [t?.bg ? String(t.bg) : "", t?.preview ? String(t.preview) : ""].filter(Boolean);
   await Promise.all(files.map((f) => safeUnlink(f)));
 }
+
+/** Expire abandoned drafts, never published themes. Shared lock prevents races with uploads. */
+export async function pruneThemeDrafts(now = Date.now()): Promise<void> {
+  await withThemeWrite(async () => {
+    const cutoff = now - 48 * HOUR;
+    const drafts = all("SELECT id, bg, preview FROM themes WHERE published = 0 AND draft_updated < ?", cutoff);
+    for (const draft of drafts) {
+      try {
+        for (const name of [draft.bg, draft.preview]) {
+          if (name) await rm(join(DATA, "themes", String(name)), { force: true });
+        }
+        run("DELETE FROM themes WHERE id = ? AND published = 0 AND draft_updated < ?", draft.id, cutoff);
+      } catch (e) { console.error("theme draft cleanup:", e); }
+    }
+  });
+}
+setInterval(() => void pruneThemeDrafts().catch((e: unknown) => console.error("theme draft cleanup:", e)), HOUR).unref();
 
 async function deleteTheme(c: Ctx) {
   const t = themeRow(c.params[0]!);
@@ -917,6 +970,7 @@ const ROUTES: [string, RegExp, Handler][] = [
   ["GET", /^\/v1\/me$/, getMe],
   ["PUT", /^\/v1\/me$/, putMe],
   ["DELETE", /^\/v1\/me$/, deleteMe],
+  ["POST", /^\/v1\/me\/now\/session$/, startNowSession],
   ["PUT", /^\/v1\/me\/now$/, putNow],
   ["GET", /^\/v1\/friends$/, getFriends],
   ["POST", /^\/v1\/friends$/, addFriend],

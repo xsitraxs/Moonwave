@@ -4,7 +4,7 @@
  * database is a throwaway folder, so nothing here touches real data.
  */
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -15,7 +15,7 @@ import { HttpError, send } from "../src/http.ts";
 const testDataDir = mkdtempSync(join(tmpdir(), "moonwave-routes-"));
 process.env.DATA_DIR = testDataDir;
 const { db } = await import("../src/db.ts");
-const { route } = await import("../src/routes.ts");
+const { route, pruneThemeDrafts } = await import("../src/routes.ts");
 
 const server = createServer(async (req, res) => {
   try {
@@ -201,4 +201,98 @@ test("theme storage quota accounts for orphaned files and concurrent uploads", a
     const results = await Promise.all([first, second].map((t) => api("PUT", `/v1/themes/${t.body.id}/background`, { secret: owner.secret, raw: PNG })));
     assert.deepEqual(results.map((r) => r.status).sort(), [204, 507]);
   } finally { rmSync(filler, { force: true }); }
+});
+
+test("public themes accept unknown credentials but private themes remain private", async () => {
+  const owner = await device("public owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "public", look: LOOK, css: "" } });
+  assert.equal(made.status, 201);
+  const id = made.body.id as string;
+  assert.equal((await api("GET", `/v1/themes/${id}`, { secret: "x".repeat(43) })).status, 404);
+  db.prepare("UPDATE themes SET published = 1 WHERE id = ?").run(id);
+  assert.equal((await api("GET", `/v1/themes/${id}`, { secret: "x".repeat(43) })).status, 200);
+  assert.equal((await api("GET", "/v1/themes", { secret: "x".repeat(43) })).status, 200);
+});
+
+test("listening counts bounded hourly buckets including the overlapping first hour", async () => {
+  const id = 987654321;
+  db.prepare("INSERT INTO listening_buckets (track_id, at, plays) VALUES (?, ?, 50)").run(id, Math.floor((Date.now() - 26 * 60 * 60 * 1000) / 3600000) * 3600000);
+  assert.equal((await api("POST", "/v1/listening", { body: { id } })).status, 204);
+  assert.equal((await api("POST", "/v1/listening", { body: { id } })).status, 204);
+  const response = await api("GET", "/v1/listening");
+  assert.equal(response.body.tracks.find((t: { id: number }) => t.id === id).plays, 2);
+});
+
+test("late now updates cannot overwrite newer sequences or a disabled share", async () => {
+  const owner = await device("ordered");
+  assert.equal((await api("PUT", "/v1/me", { secret: owner.secret, body: { shareNow: true } })).status, 200);
+  const session = await api("POST", "/v1/me/now/session", { secret: owner.secret });
+  assert.equal(session.status, 200);
+  const generation = session.body.generation;
+  const track = (id: number) => ({ id, title: "t", artist: "a", artworkUrl: null, permalinkUrl: `https://soundcloud.com/a/${id}`, durationMs: 1000 });
+  const put = (seq: number, id: number) => api("PUT", "/v1/me/now", { secret: owner.secret, body: { generation, seq, track: track(id) } });
+  assert.equal((await put(2, 2)).status, 204);
+  assert.equal((await put(1, 1)).status, 204);
+  let row = db.prepare("SELECT now_track FROM devices WHERE code = ?").get(owner.code) as { now_track: string | null };
+  assert.equal(JSON.parse(row.now_track!).id, 2);
+  await api("PUT", "/v1/me", { secret: owner.secret, body: { shareNow: false } });
+  assert.equal((await put(3, 3)).status, 204);
+  row = db.prepare("SELECT now_track FROM devices WHERE code = ?").get(owner.code) as { now_track: string | null };
+  assert.equal(row.now_track, null);
+  await api("PUT", "/v1/me", { secret: owner.secret, body: { shareNow: true } });
+  assert.equal((await put(4, 4)).status, 409);
+});
+
+
+test("draft cleanup removes only old unpublished themes and their files", async () => {
+  const owner = await device("draft owner");
+  const ids: string[] = [];
+  for (let i = 0; i < 3; i++) {
+    const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: `draft ${i}`, look: LOOK, css: "" } });
+    assert.equal(made.status, 201);
+    ids.push(made.body.id as string);
+  }
+  const old = Date.now() - 49 * 60 * 60 * 1000;
+  const path = join(testDataDir, "themes", "draft-cleanup.png");
+  writeFileSync(path, PNG);
+  db.prepare("UPDATE themes SET draft_updated = ?, bg = ? WHERE id = ?").run(old, "draft-cleanup.png", ids[0]!);
+  db.prepare("UPDATE themes SET draft_updated = ?, published = 1 WHERE id = ?").run(old, ids[1]!);
+  // A recently active draft survives even if it was created long ago.
+  db.prepare("UPDATE themes SET created = ? WHERE id = ?").run(old, ids[2]!);
+  await pruneThemeDrafts();
+  assert.equal(db.prepare("SELECT id FROM themes WHERE id = ?").get(ids[0]!), undefined);
+  assert.equal(existsSync(path), false);
+  assert.ok(db.prepare("SELECT id FROM themes WHERE id = ?").get(ids[1]!));
+  assert.ok(db.prepare("SELECT id FROM themes WHERE id = ?").get(ids[2]!));
+});
+
+
+test("draft cleanup retains a row when a referenced file cannot be removed", async () => {
+  const owner = await device("draft retry owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "retry", look: LOOK, css: "" } });
+  const id = made.body.id as string;
+  const name = "not-a-regular-file";
+  const path = join(testDataDir, "themes", name);
+  mkdirSync(path);
+  writeFileSync(join(path, "child"), "x");
+  db.prepare("UPDATE themes SET draft_updated = ?, bg = ? WHERE id = ?").run(Date.now() - 49 * 3600000, name, id);
+  try {
+    await pruneThemeDrafts();
+    assert.ok(db.prepare("SELECT id FROM themes WHERE id = ?").get(id));
+  } finally { rmSync(path, { recursive: true, force: true }); }
+  await pruneThemeDrafts();
+  assert.equal(db.prepare("SELECT id FROM themes WHERE id = ?").get(id), undefined);
+});
+
+test("listening counter capacity limits new buckets but not increments", async () => {
+  db.exec("DELETE FROM listening_buckets");
+  const hour = Math.floor(Date.now() / 3600000) * 3600000;
+  db.prepare(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x + 1 FROM n WHERE x < 100000)
+    INSERT INTO listening_buckets(track_id, at, plays) SELECT x, ?, 1 FROM n`).run(hour);
+  try {
+    assert.equal((await api("POST", "/v1/listening", { body: { id: 100001 } })).status, 204);
+    assert.equal((db.prepare("SELECT COUNT(*) AS n FROM listening_buckets").get() as { n: number }).n, 100000);
+    assert.equal((await api("POST", "/v1/listening", { body: { id: 1 } })).status, 204);
+    assert.equal((db.prepare("SELECT plays FROM listening_buckets WHERE track_id = 1 AND at = ?").get(hour) as { plays: number }).plays, 2);
+  } finally { db.exec("DELETE FROM listening_buckets"); }
 });

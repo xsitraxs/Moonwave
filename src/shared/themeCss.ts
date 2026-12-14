@@ -183,6 +183,25 @@ function splitOutside(text: string, separator: string): string[] {
   return parts;
 }
 
+/** Split a shorthand on whitespace only outside function calls. */
+function shorthandWords(value: string): string[] {
+  const words: string[] = [];
+  let depth = 0, start = -1;
+  for (let i = 0; i < value.length; i++) {
+    const c = value[i]!;
+    if (start < 0 && !/\s/.test(c)) start = i;
+    if (c === '"' || c === "'") { i = endOfString(value, i) - 1; continue; }
+    if (c === "(") depth++;
+    else if (c === ")") depth--;
+    else if (/\s/.test(c) && depth === 0 && start >= 0) {
+      words.push(value.slice(start, i));
+      start = -1;
+    }
+  }
+  if (start >= 0) words.push(value.slice(start));
+  return words;
+}
+
 /** The value without the `!important` flag, and whether it was there. */
 function withoutImportant(value: string): { value: string; important: boolean } {
   const m = /(.*?)\s*!\s*important\s*$/i.exec(value);
@@ -265,7 +284,7 @@ function transitionOk(value: string, isPropertyAllowed: (p: string) => boolean):
   const parts = splitOutside(value, ",").map((p) => p.trim()).filter(Boolean);
   if (!parts.length || parts.length > 8) return false;
   return parts.every((part) => {
-    const words = part.split(/\s+/).filter(Boolean);
+    const words = shorthandWords(part);
     if (!words.length || words.length > 4) return false;
     const times = words.filter((w) => /^-?\d*\.?\d+(ms|s)$/i.test(w));
     if (times.length > 2) return false;
@@ -297,37 +316,34 @@ function themeHash(input: string): string {
   return h.toString(36);
 }
 
-/** `animation: pulse 2s` → `animation: tw-<hash>-pulse 2s` — only whole names this theme defined, words stay words:
- * `cubic-bezier(.1, .7)` is torn at commas but none of its pieces is a keyframe name, so nothing changes by mistake. */
+/** Scope animation names, without touching tokens inside timing functions. */
 function scopeAnimationNames(value: string, names: Map<string, string>): string {
-  const out: string[] = [];
-  let word = "";
-  const flush = (w: string) => out.push(names.has(w.toLowerCase()) ? names.get(w.toLowerCase())! : w);
+  let out = "", word = "", depth = 0;
+  const flush = () => { out += names.get(word.toLowerCase()) ?? word; word = ""; };
   for (const ch of value) {
-    if (/\s/.test(ch) || ch === ",") {
-      if (word) flush(word);
-      word = "";
-      out.push(ch);
-    } else word += ch;
+    if (depth === 0 && ch === "(") { out += word + ch; word = ""; depth++; }
+    else if (depth > 0) { out += ch; if (ch === "(") depth++; else if (ch === ")") depth--; }
+    else if (/\s/.test(ch) || ch === ",") { flush(); out += ch; }
+    else word += ch;
   }
-  if (word) flush(word);
-  return out.join("");
+  flush();
+  return out;
 }
 
 /** `animation`: only the theme's own @keyframes, by name, at a speed a person can live with. */
 function animationOk(value: string, scoped: Set<string>): boolean {
-  const words = value.split(/\s+/).filter(Boolean);
-  if (!words.length) return false;
-  for (const w of words) {
-    const ms = timeInMs(w);
-    if (ms !== null) {
-      if (ms < 0 || ms > 30_000) return false;
-      continue;
-    }
-    if (ANIMATION_KEYWORDS.test(w) || /^\d+$/.test(w) || /^(steps|cubic-bezier)\s*\(/i.test(w)) continue;
-    if (!scoped.has(w.toLowerCase())) return false;
-  }
-  return true;
+  const parts = splitOutside(value, ",");
+  if (!parts.length || parts.length > 8) return false;
+  return parts.every((part) => {
+    const words = shorthandWords(part);
+    if (!words.length) return false;
+    return words.every((w) => {
+      const ms = timeInMs(w);
+      if (ms !== null) return ms >= 0 && ms <= 30_000;
+      if (ANIMATION_KEYWORDS.test(w) || /^\d+$/.test(w) || /^(steps|cubic-bezier)\s*\([^()]*\)$/i.test(w)) return true;
+      return scoped.has(w.toLowerCase());
+    });
+  });
 }
 
 /** A declaration's value for its property, or the reason it may not be used. */

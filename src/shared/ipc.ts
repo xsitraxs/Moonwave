@@ -751,6 +751,6 @@ export interface SkyBridge {
   platform: string;
   invoke<K extends InvokeChannel>(channel: K, ...args: Parameters<InvokeMap[K]>): Promise<Result<ReturnType<InvokeMap[K]>>>;
   on<K extends keyof EventMap>(channel: K, listener: (payload: EventMap[K]) => void): () => void;
-  /** where a file dropped onto the window is on disk (to add music from this computer) */
-  pathOf(file: File): string;
+  /** Resolve genuine dropped File objects inside preload, never accept renderer-supplied paths. */
+  addDroppedFiles(files: File[]): Promise<Result<number>>;
 }
