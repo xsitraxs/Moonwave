@@ -5,7 +5,7 @@
  */
 import assert from "node:assert/strict";
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
-import { createServer } from "node:http";
+import { createServer, request } from "node:http";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, test } from "node:test";
@@ -267,7 +267,7 @@ test("draft cleanup removes only old unpublished themes and their files", async 
 });
 
 
-test("draft cleanup retains a row when a referenced file cannot be removed", async () => {
+test("draft cleanup retries a referenced file that cannot be removed", async () => {
   const owner = await device("draft retry owner");
   const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "retry", look: LOOK, css: "" } });
   const id = made.body.id as string;
@@ -278,10 +278,11 @@ test("draft cleanup retains a row when a referenced file cannot be removed", asy
   db.prepare("UPDATE themes SET draft_updated = ?, bg = ? WHERE id = ?").run(Date.now() - 49 * 3600000, name, id);
   try {
     await pruneThemeDrafts();
-    assert.ok(db.prepare("SELECT id FROM themes WHERE id = ?").get(id));
+    assert.equal(db.prepare("SELECT id FROM themes WHERE id = ?").get(id), undefined);
+    assert.ok(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name));
   } finally { rmSync(path, { recursive: true, force: true }); }
   await pruneThemeDrafts();
-  assert.equal(db.prepare("SELECT id FROM themes WHERE id = ?").get(id), undefined);
+  assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name), undefined);
 });
 
 test("listening counter capacity limits new buckets but not increments", async () => {
@@ -295,4 +296,58 @@ test("listening counter capacity limits new buckets but not increments", async (
     assert.equal((await api("POST", "/v1/listening", { body: { id: 1 } })).status, 204);
     assert.equal((db.prepare("SELECT plays FROM listening_buckets WHERE track_id = 1 AND at = ?").get(hour) as { plays: number }).plays, 2);
   } finally { db.exec("DELETE FROM listening_buckets"); }
+});
+
+
+test("cleanup never removes files if an inactive draft is no longer eligible at deletion", async () => {
+  const owner = await device("cleanup race owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "race", look: LOOK, css: "" } });
+  const id = made.body.id as string;
+  const name = "race-keep.png", path = join(testDataDir, "themes", name);
+  writeFileSync(path, PNG);
+  db.prepare("UPDATE themes SET draft_updated = ?, bg = ? WHERE id = ?").run(Date.now() - 49 * 3600000, name, id);
+  // Deterministically simulate the row becoming ineligible at the delete boundary.
+  db.exec(`CREATE TEMP TRIGGER cleanup_race BEFORE DELETE ON themes WHEN OLD.id = '${id}' BEGIN
+    UPDATE themes SET draft_updated = ${Date.now()} WHERE id = OLD.id;
+    SELECT RAISE(IGNORE);
+  END`);
+  try {
+    await pruneThemeDrafts();
+    assert.ok(db.prepare("SELECT id FROM themes WHERE id = ?").get(id));
+    assert.equal(existsSync(path), true);
+    assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name), undefined);
+  } finally {
+    db.exec("DROP TRIGGER cleanup_race");
+    rmSync(path, { force: true });
+  }
+});
+
+test("an active upload protects its draft and previous file while its body is in flight", async () => {
+  const owner = await device("upload race owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "upload", look: LOOK, css: "" } });
+  const id = made.body.id as string, name = "upload-old.png", path = join(testDataDir, "themes", name);
+  writeFileSync(path, PNG);
+  const old = Date.now() - 49 * 3600000;
+  db.prepare("UPDATE themes SET draft_updated = ?, bg = ? WHERE id = ?").run(old, name, id);
+  const req = request(`${BASE}/v1/themes/${id}/background`, { method: "PUT", headers: { authorization: `Bearer ${owner.secret}`, "x-test-ip": freshIp(), "content-length": PNG.length } });
+  const response = new Promise<number>((resolve, reject) => {
+    req.on("response", (res) => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+    req.on("error", reject);
+  });
+  req.write(PNG.subarray(0, 4));
+  try {
+    const deadline = Date.now() + 5000;
+    while (Number((db.prepare("SELECT draft_updated FROM themes WHERE id = ?").get(id) as { draft_updated: number }).draft_updated) === old) {
+      if (Date.now() > deadline) throw new Error("upload did not start");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    await pruneThemeDrafts();
+    assert.ok(db.prepare("SELECT id FROM themes WHERE id = ?").get(id));
+    assert.equal(existsSync(path), true);
+    req.end(PNG.subarray(4));
+    assert.equal(await response, 204);
+  } finally {
+    req.destroy();
+    rmSync(path, { force: true });
+  }
 });

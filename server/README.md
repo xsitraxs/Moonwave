@@ -159,9 +159,9 @@ the partially overlapping first hour, so counts may overestimate the last 24 hou
 is reached, existing buckets continue counting but new buckets are not recorded until cleanup frees space. Earlier
 individual events from development builds are discarded on migration.
 
-Unpublished workshop drafts inactive for 48 hours are removed hourly, together with their referenced files. Failed
-file removals leave the draft in place for a later retry. A retry can still create a duplicate if publication succeeded
-but its response was lost.
+Unpublished workshop drafts inactive for 48 hours are removed hourly, together with their referenced files. The row
+is claimed before removing files; failed removals are recorded and retried later, including after a restart. A retry
+can still create a duplicate if publication succeeded but its response was lost.
 
 Ordered now-playing updates require the new server and client together. New clients acquire server-issued generations
 and sequences. Legacy clients can still send unversioned updates, but ordering cannot be guaranteed when a legacy and
