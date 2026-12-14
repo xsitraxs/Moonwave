@@ -90,12 +90,12 @@ export async function api<T>(
   const data = text && res.headers.get("content-type")?.includes("json") ? (JSON.parse(text) as unknown) : null;
   if (res.ok) return data as T;
   const message = (data as { error?: string } | null)?.error ?? `HTTP ${res.status}`;
-  if (res.status === 401 && secret && !opts.admin) {
+  if (res.status === 401 && opts.auth !== false && secret && !opts.admin) {
     // the server doesn't know this device (its data was reset, or the profile was deleted elsewhere)
     setSecret("socialSecret", null);
     profile = null;
   }
-  throw new ScError(res.status === 401 ? "unauthorized" : res.status === 429 ? "rate_limited" : res.status === 404 ? "not_found" : "unknown", message);
+  throw new ScError(res.status === 401 ? "unauthorized" : res.status === 429 ? "rate_limited" : res.status === 404 ? "not_found" : "unknown", message, res.status);
 }
 
 export const joined = () => !!BASE && !!getSecret("socialSecret");

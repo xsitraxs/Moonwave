@@ -1,4 +1,4 @@
-import { createHash, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
+import { createHash, createHmac, randomBytes, randomInt, timingSafeEqual } from "node:crypto";
 import { createReadStream } from "node:fs";
 import { open, readdir, rm, stat } from "node:fs/promises";
 import type { IncomingMessage, ServerResponse } from "node:http";
@@ -7,6 +7,7 @@ import { all, DATA, one, run, tx, type Row } from "./db.ts";
 import { fail, HttpError, int, limit, readBody, readJson, send, text, url } from "./http.ts";
 import { roomRoutes, rooms } from "./room-routes.ts";
 import { themeCssProblems } from "./theme-css.ts";
+import { issueBackupChallenge, verifyBackupProof } from "./backup-pow.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -456,7 +457,48 @@ const BACKUP_MAX = 4 * 1024 * 1024;
 const BACKUP_QUOTA = 1024 * 1024 * 1024;
 /** copies nobody updated for half a year go */
 const BACKUP_KEEP = 183 * DAY;
-setInterval(() => run("DELETE FROM backups WHERE updated < ?", Date.now() - BACKUP_KEEP), DAY).unref();
+const backupInt = (name: string, fallback: number, min: number, max: number) => {
+  const n = Number(process.env[name]);
+  return process.env[name] !== undefined && Number.isInteger(n) && n >= min && n <= max ? n : fallback;
+};
+const backupPolicy = () => {
+  const quota = backupInt("BACKUP_QUOTA", BACKUP_QUOTA, 1024, 100 * 1024 * 1024 * 1024);
+  return {
+    quota,
+    newQuota: backupInt("BACKUP_NEW_QUOTA", Math.floor(quota * 0.85), 0, quota),
+    maxSlots: backupInt("BACKUP_MAX_SLOTS", 20_000, 1, 10_000_000),
+    hour: backupInt("BACKUP_NEW_GLOBAL_HOUR", 200, 1, 1_000_000),
+    day: backupInt("BACKUP_NEW_GLOBAL_DAY", 1_000, 1, 10_000_000),
+    bytes: backupInt("BACKUP_NEW_BYTES_GLOBAL_DAY", 128 * 1024 * 1024, 1024, quota),
+    perIp: backupInt("BACKUP_NEW_PER_IP_DAY", 15, 1, 10_000),
+    perDevice: backupInt("BACKUP_NEW_PER_DEVICE_DAY", 3, 1, 1_000),
+    legacyDay: backupInt("BACKUP_LEGACY_NEW_GLOBAL_DAY", 50, 0, 100_000),
+    legacyBytes: backupInt("BACKUP_LEGACY_NEW_BYTES_DAY", 16 * 1024 * 1024, 0, quota),
+    legacyIp: backupInt("BACKUP_LEGACY_NEW_PER_IP_DAY", 2, 0, 1_000),
+    powBits: backupInt("BACKUP_POW_BITS", 18, 1, 24),
+  };
+}
+const backupMode = () => process.env.BACKUP_CREATE_MODE === "enforce" ? "enforce" : "compat";
+const backupIpKey = randomBytes(32);
+const backupIpHash = (ip: string) => createHmac("sha256", backupIpKey).update(ip).digest("hex");
+setInterval(() => {
+  run("DELETE FROM backups WHERE updated < ?", Date.now() - BACKUP_KEEP);
+  run("DELETE FROM backup_create_events WHERE created < ?", Date.now() - DAY);
+  run("DELETE FROM backup_pow_spent WHERE expires < ?", Date.now());
+}, DAY).unref();
+
+async function backupChallenge(c: Ctx) {
+  const body = await readJson(c.req);
+  const id = text(body.id, 64, "id");
+  if (!/^[0-9a-f]{64}$/.test(id)) fail(400, "bad backup id");
+  if (one("SELECT 1 FROM backups WHERE id = ?", id)) return fail(409, "backup already exists");
+  limit(`backup-challenge:${c.ip}`, 30, HOUR);
+  const policy = backupPolicy();
+  const recent = Number(one("SELECT COUNT(*) AS n FROM backup_create_events WHERE created >= ? AND legacy = 0", Date.now() - HOUR)?.n ?? 0);
+  const ratio = recent / policy.hour;
+  const difficulty = Math.min(24, policy.powBits + (ratio >= 0.75 ? 3 : ratio >= 0.5 ? 2 : ratio >= 0.25 ? 1 : 0));
+  send(c.res, 200, issueBackupChallenge(id, Date.now(), difficulty));
+}
 
 /** A sealed copy, put by the app holding its transfer key; the first put names it, later ones must bring the same write token. */
 async function putBackup(c: Ctx) {
@@ -464,19 +506,64 @@ async function putBackup(c: Ctx) {
   const token = String(c.req.headers["x-backup-write"] ?? "");
   if (!/^[0-9a-f]{64}$/.test(token)) fail(401, "write token missing");
   limit(`backup-put:${c.ip}`, 60, HOUR);
+  const policy = backupPolicy();
   const was = one("SELECT write_hash FROM backups WHERE id = ?", id);
   if (was && was.write_hash !== sha(token)) fail(403, "not your backup");
-  // new copies: a few a day from one address
-  if (!was) limit(`backup-new:${c.ip}`, 10, DAY);
+  let proof: ReturnType<typeof verifyBackupProof> = null;
+  let legacy = false;
+  let backupDeviceId: number | null = null;
+  const ipHash = backupIpHash(c.ip);
+  if (!was) {
+    const challenge = String(c.req.headers["x-backup-pow-challenge"] ?? "");
+    const nonce = String(c.req.headers["x-backup-pow"] ?? "");
+    proof = challenge && nonce ? verifyBackupProof(id, challenge, nonce) : null;
+    if (!proof && backupMode() === "enforce") return send(c.res, 428, { error: "backup proof required" });
+    legacy = !proof;
+    limit(`backup-new:${c.ip}`, legacy ? policy.legacyIp : policy.perIp, DAY);
+    const auth = String(c.req.headers.authorization ?? "");
+    const bearer = auth.startsWith("Bearer ") ? auth.slice(7).trim() : "";
+    const device = bearer.length >= 20 && bearer.length <= 100 ? one("SELECT id FROM devices WHERE secret = ?", sha(bearer)) : undefined;
+    if (device && proof) {
+      backupDeviceId = Number(device.id);
+      limit(`backup-new-device:${backupDeviceId}`, 3, DAY);
+    }
+  }
   const data = await readBody(c.req, BACKUP_MAX);
   if (data.length < 32 || data.subarray(0, 4).toString() !== "SCB1") fail(400, "not a backup");
-  // Another request may have created this id while its body was being read. Recheck ownership and quota;
-  // there is no await between these checks and the write on the single SQLite writer.
-  const current = one("SELECT write_hash, length(data) AS size FROM backups WHERE id = ?", id);
-  if (current && current.write_hash !== sha(token)) fail(403, "not your backup");
-  const used = Number(one("SELECT COALESCE(SUM(length(data)), 0) AS size FROM backups")?.size ?? 0);
-  if (used - Number(current?.size ?? 0) + data.length > BACKUP_QUOTA && data.length > Number(current?.size ?? 0)) fail(507, "backup storage quota reached");
-  run("INSERT INTO backups (id, write_hash, data, updated) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated = excluded.updated", id, sha(token), data, Date.now());
+  // All admission, quota checks and the write happen synchronously under one SQLite transaction.
+  tx(() => {
+    const current = one("SELECT write_hash, length(data) AS size FROM backups WHERE id = ?", id);
+    if (current && current.write_hash !== sha(token)) fail(403, "not your backup");
+    const priorSize = Number(current?.size ?? 0);
+    const used = Number(one("SELECT COALESCE(SUM(length(data)), 0) AS size FROM backups")?.size ?? 0);
+    const slots = Number(one("SELECT COUNT(*) AS n FROM backups")?.n ?? 0);
+    const isNew = !current;
+    if (used - priorSize + data.length > policy.quota) fail(507, "backup storage quota reached");
+    if (isNew && (slots >= policy.maxSlots || used + data.length > policy.newQuota)) fail(507, "new backup quota reached");
+    if (isNew) {
+      const now = Date.now();
+      const sinceHour = now - HOUR, sinceDay = now - DAY;
+      const legacyWhere = legacy ? " AND legacy = 1" : " AND legacy = 0";
+      const counts = one(`SELECT SUM(CASE WHEN created >= ? THEN 1 ELSE 0 END) AS hour_count, SUM(CASE WHEN created >= ? THEN 1 ELSE 0 END) AS day_count, SUM(CASE WHEN created >= ? THEN bytes ELSE 0 END) AS day_bytes FROM backup_create_events WHERE 1=1${legacyWhere}`, sinceHour, sinceDay, sinceDay);
+      const hourCount = Number(counts?.hour_count ?? 0), dayCount = Number(counts?.day_count ?? 0), dayBytes = Number(counts?.day_bytes ?? 0);
+      const maxHour = legacy ? Math.min(policy.legacyDay, 10) : policy.hour;
+      const maxDay = legacy ? policy.legacyDay : policy.day;
+      const maxBytes = legacy ? policy.legacyBytes : policy.bytes;
+      if (hourCount >= maxHour || dayCount >= maxDay || dayBytes + data.length > maxBytes) fail(429, "backup creation budget reached");
+      const ipCount = Number(one("SELECT COUNT(*) AS n FROM backup_create_events WHERE created >= ? AND ip_hash = ? AND legacy = ?", sinceDay, ipHash, legacy ? 1 : 0)?.n ?? 0);
+      if (ipCount >= (legacy ? policy.legacyIp : policy.perIp)) fail(429, "backup address creation budget reached");
+      if (backupDeviceId !== null) {
+        const deviceCount = Number(one("SELECT COUNT(*) AS n FROM backup_create_events WHERE created >= ? AND device_id = ? AND legacy = 0", sinceDay, backupDeviceId)?.n ?? 0);
+        if (deviceCount >= policy.perDevice) fail(429, "backup device creation budget reached");
+      }
+      if (proof) {
+        if (one("SELECT 1 FROM backup_pow_spent WHERE nonce_key = ?", proof.nonceKey)) fail(409, "backup proof already used");
+        run("INSERT INTO backup_pow_spent (nonce_key, expires) VALUES (?, ?)", proof.nonceKey, proof.expires);
+      }
+      run("INSERT INTO backup_create_events (created, ip_hash, device_id, legacy, bytes) VALUES (?, ?, ?, ?, ?)", now, ipHash, backupDeviceId, legacy ? 1 : 0, data.length);
+    }
+    run("INSERT INTO backups (id, write_hash, data, updated) VALUES (?, ?, ?, ?) ON CONFLICT(id) DO UPDATE SET data = excluded.data, updated = excluded.updated", id, sha(token), data, Date.now());
+  });
   send(c.res, 204, null);
 }
 
@@ -995,6 +1082,7 @@ const ROUTES: [string, RegExp, Handler][] = [
   ["POST", /^\/v1\/messages\/(\d{1,15})\/state$/, messageState],
   ["POST", /^\/v1\/ping$/, ping],
   ["POST", /^\/v1\/online$/, stillOn],
+  ["POST", /^\/v1\/backup\/challenge$/, backupChallenge],
   ["PUT", /^\/v1\/backup\/([0-9a-f]{64})$/, putBackup],
   ["GET", /^\/v1\/backup\/([0-9a-f]{64})$/, getBackup],
   ["POST", /^\/v1\/listening$/, listened],

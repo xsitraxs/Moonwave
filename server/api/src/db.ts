@@ -83,6 +83,13 @@ CREATE TABLE IF NOT EXISTS online (
 -- an app's copy of what lives only on its computer (likes, own playlists and lyrics, the friend code), sealed with a
 -- key only the user has (the transfer key): the server can't read it. Named by a hash of that key; writing needs
 -- another hash of it.
+CREATE TABLE IF NOT EXISTS backup_create_events (
+  created INTEGER NOT NULL, ip_hash TEXT NOT NULL, device_id INTEGER, legacy INTEGER NOT NULL DEFAULT 0, bytes INTEGER NOT NULL DEFAULT 0
+);
+CREATE INDEX IF NOT EXISTS backup_create_events_created ON backup_create_events(created);
+CREATE TABLE IF NOT EXISTS backup_pow_spent (
+  nonce_key TEXT PRIMARY KEY, expires INTEGER NOT NULL
+);
 CREATE TABLE IF NOT EXISTS backups (
   id TEXT PRIMARY KEY,                  -- 64 hex
   write_hash TEXT NOT NULL,             -- sha256 of the write token

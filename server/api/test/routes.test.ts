@@ -46,12 +46,13 @@ const freshIp = () => `10.1.${Math.floor(++n / 250)}.${n % 250}`;
 async function api(
   method: string,
   path: string,
-  opts: { ip?: string; secret?: string; admin?: string; write?: string; body?: unknown; raw?: Buffer } = {},
+  opts: { ip?: string; secret?: string; admin?: string; write?: string; body?: unknown; raw?: Buffer; headers?: Record<string, string> } = {},
 ) {
   const headers: Record<string, string> = { "x-test-ip": opts.ip ?? freshIp() };
   if (opts.secret) headers.authorization = `Bearer ${opts.secret}`;
   if (opts.admin !== undefined) headers.authorization = `Admin ${opts.admin}`;
   if (opts.write !== undefined) headers["x-backup-write"] = opts.write;
+  Object.assign(headers, opts.headers);
   if (opts.body !== undefined) headers["content-type"] = "application/json";
   const r = await fetch(BASE + path, {
     method,
@@ -151,6 +152,75 @@ test("a backup belongs to the write token that put it there (403)", async () => 
 
   const got = Buffer.from(await (await fetch(`${BASE}/v1/backup/${id}`)).arrayBuffer());
   assert.deepEqual(got, SEALED, "the copy is still the one the first token put there");
+});
+
+test("a new backup slot requires valid proof in enforce mode while existing reads and writes keep working", async () => {
+  const old = process.env.BACKUP_CREATE_MODE;
+  process.env.BACKUP_CREATE_MODE = "enforce";
+  try {
+    const id = "c".repeat(64), token = "3".repeat(64);
+    assert.equal((await api("PUT", `/v1/backup/${id}`, { write: token, raw: SEALED })).status, 428);
+    const challenge = await api("POST", "/v1/backup/challenge", { body: { id } });
+    assert.equal(challenge.status, 200);
+    const value = challenge.body as { challenge: string; difficulty: number };
+    const { createHash } = await import("node:crypto");
+    let nonce = "", bits = 0;
+    for (let n = 0; bits < value.difficulty; n++) {
+      nonce = n.toString(36);
+      const hash = createHash("sha256").update(`${value.challenge}:${nonce}`).digest();
+      bits = 0;
+      for (const byte of hash) { if (!byte) { bits += 8; continue; } bits += Math.clz32(byte) - 24; break; }
+    }
+    const headers = { "x-backup-write": token, "x-backup-pow-challenge": value.challenge, "x-backup-pow": nonce };
+    assert.equal((await api("PUT", `/v1/backup/${id}`, { secret: "x".repeat(43), headers, raw: SEALED })).status, 204, "invalid optional device auth must not block backup creation");
+    assert.deepEqual(Buffer.from(await (await fetch(`${BASE}/v1/backup/${id}`)).arrayBuffer()), SEALED);
+    assert.equal((await api("PUT", `/v1/backup/${id}`, { write: token, raw: SEALED })).status, 204, "existing slot update needs no proof");
+    assert.equal((await api("PUT", `/v1/backup/${"d".repeat(64)}`, { headers, raw: SEALED })).status, 428, "proof is bound to its original slot");
+  } finally {
+    if (old === undefined) delete process.env.BACKUP_CREATE_MODE;
+    else process.env.BACKUP_CREATE_MODE = old;
+  }
+});
+
+test("parallel new backup slots cannot overshoot transactional global admission limits", async () => {
+  const old = { mode: process.env.BACKUP_CREATE_MODE, bits: process.env.BACKUP_POW_BITS, hour: process.env.BACKUP_NEW_GLOBAL_HOUR, day: process.env.BACKUP_NEW_GLOBAL_DAY };
+  process.env.BACKUP_CREATE_MODE = "enforce";
+  process.env.BACKUP_POW_BITS = "8";
+  process.env.BACKUP_NEW_GLOBAL_HOUR = "2";
+  process.env.BACKUP_NEW_GLOBAL_DAY = "10";
+  db.exec("DELETE FROM backups; DELETE FROM backup_create_events; DELETE FROM backup_pow_spent;");
+  try {
+    const { createHash } = await import("node:crypto");
+    const contenders = await Promise.all(Array.from({ length: 5 }, async (_, i) => {
+      const id = String(i + 1).repeat(64);
+      const challenge = await api("POST", "/v1/backup/challenge", { body: { id } });
+      assert.equal(challenge.status, 200);
+      const c = challenge.body as { challenge: string; difficulty: number };
+      let nonce = "", bits = 0;
+      for (let n = 0; bits < c.difficulty; n++) {
+        nonce = n.toString(36);
+        const digest = createHash("sha256").update(`${c.challenge}:${nonce}`).digest();
+        bits = 0;
+        for (const byte of digest) { if (!byte) { bits += 8; continue; } bits += Math.clz32(byte) - 24; break; }
+      }
+      return { id, headers: { "x-backup-write": String(i + 1).repeat(64), "x-backup-pow-challenge": c.challenge, "x-backup-pow": nonce } };
+    }));
+    const results = await Promise.all(contenders.map(({ id, headers }) => api("PUT", `/v1/backup/${id}`, { headers, raw: SEALED })));
+    assert.deepEqual(results.map((r) => r.status).sort(), [204, 204, 429, 429, 429]);
+    assert.equal((db.prepare("SELECT COUNT(*) n FROM backups").get() as { n: number }).n, 2);
+  } finally {
+    if (old.mode === undefined) delete process.env.BACKUP_CREATE_MODE; else process.env.BACKUP_CREATE_MODE = old.mode;
+    if (old.bits === undefined) delete process.env.BACKUP_POW_BITS; else process.env.BACKUP_POW_BITS = old.bits;
+    if (old.hour === undefined) delete process.env.BACKUP_NEW_GLOBAL_HOUR; else process.env.BACKUP_NEW_GLOBAL_HOUR = old.hour;
+    if (old.day === undefined) delete process.env.BACKUP_NEW_GLOBAL_DAY; else process.env.BACKUP_NEW_GLOBAL_DAY = old.day;
+  }
+});
+
+test("backup migration tables have the schema needed for creation records and proof replay protection", () => {
+  const events = (db.prepare("PRAGMA table_info(backup_create_events)").all() as { name: string }[]).map((x) => x.name);
+  const spent = (db.prepare("PRAGMA table_info(backup_pow_spent)").all() as { name: string }[]).map((x) => x.name);
+  assert.deepEqual(events, ["created", "ip_hash", "device_id", "legacy", "bytes"]);
+  assert.deepEqual(spent, ["nonce_key", "expires"]);
 });
 
 test("a put with a wrong write token is refused with 401", async () => {
