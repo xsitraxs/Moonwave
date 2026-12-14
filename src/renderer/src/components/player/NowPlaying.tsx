@@ -1182,7 +1182,7 @@ function StudioFull() {
               {!words.isPending && hasWordsNow && (
                 <div className="lyrics-actions flex shrink-0 flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
                   <LyricsSource lyrics={words.data} syncing={words.syncing} />
-                  <LyricsTimingControl />
+                  {Boolean(words.data?.synced?.length) && <LyricsTimingControl />}
                   <button ref={searchAction} type="button" className="s-btn ml-auto" onClick={() => openSearch("search")}>
                     {t.lyricsWrong}
                   </button>
@@ -1318,7 +1318,7 @@ function OgFull() {
                 {!words.isPending && hasWordsNow && (
                   <div className="lyrics-actions flex flex-wrap items-center gap-3 rounded-lg p-3 text-xs text-white/85">
                     <LyricsSource lyrics={words.data} syncing={words.syncing} />
-                    <LyricsTimingControl />
+                    {Boolean(words.data?.synced?.length) && <LyricsTimingControl />}
                     <button ref={searchAction} type="button" className="s-btn" onClick={() => openSearch("search")}>{t.lyricsWrong}</button>
                   </div>
                 )}

@@ -48,8 +48,8 @@ export function LyricsSyncHint({ hasPlain, onTapSync, className = "" }: { hasPla
     open("settings", { name: "settings" });
   };
   return (
-    <div className={`flex flex-wrap items-center justify-between gap-2 rounded-[var(--r2)] border border-[var(--s-line)] bg-white/[0.04] px-3 py-2 text-xs text-white/80 ${className}`}>
-      <span className="min-w-0 flex-1 leading-snug">{hasPlain ? t.lyricsUnsyncedHint : t.lyricsMissingSyncHint}</span>
+    <div className={`flex flex-col items-start gap-2.5 rounded-[var(--r2)] border border-[var(--s-line)] bg-white/[0.04] px-3 py-2 text-xs text-white/80 ${className}`}>
+      <span className="w-full leading-snug">{hasPlain ? t.lyricsUnsyncedHint : t.lyricsMissingSyncHint}</span>
       <div className="flex shrink-0 flex-wrap items-center gap-1.5">
         <button type="button" onClick={onTapSync} className="s-btn !h-7 !px-2.5 text-[11.5px]">
           <Icon name="wave" size={12} />
