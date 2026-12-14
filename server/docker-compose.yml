@@ -32,6 +32,20 @@ services:
     restart: unless-stopped
     environment:
       ADMIN_TOKEN: ${ADMIN_TOKEN}
+      BACKUP_CREATE_MODE: ${BACKUP_CREATE_MODE:-compat}
+      BACKUP_SERVER_SECRET: ${BACKUP_SERVER_SECRET}
+      BACKUP_QUOTA: ${BACKUP_QUOTA:-1073741824}
+      BACKUP_NEW_QUOTA: ${BACKUP_NEW_QUOTA:-912680550}
+      BACKUP_MAX_SLOTS: ${BACKUP_MAX_SLOTS:-20000}
+      BACKUP_POW_BITS: ${BACKUP_POW_BITS:-18}
+      BACKUP_NEW_GLOBAL_HOUR: ${BACKUP_NEW_GLOBAL_HOUR:-200}
+      BACKUP_NEW_GLOBAL_DAY: ${BACKUP_NEW_GLOBAL_DAY:-1000}
+      BACKUP_NEW_BYTES_GLOBAL_DAY: ${BACKUP_NEW_BYTES_GLOBAL_DAY:-134217728}
+      BACKUP_NEW_PER_IP_DAY: ${BACKUP_NEW_PER_IP_DAY:-15}
+      BACKUP_NEW_PER_DEVICE_DAY: ${BACKUP_NEW_PER_DEVICE_DAY:-3}
+      BACKUP_LEGACY_NEW_GLOBAL_DAY: ${BACKUP_LEGACY_NEW_GLOBAL_DAY:-50}
+      BACKUP_LEGACY_NEW_BYTES_DAY: ${BACKUP_LEGACY_NEW_BYTES_DAY:-16777216}
+      BACKUP_LEGACY_NEW_PER_IP_DAY: ${BACKUP_LEGACY_NEW_PER_IP_DAY:-2}
       # Caddy is the only way in (`expose: 8080` is internal to the Compose network) and Caddy's reverse_proxy
       # overwrites untrusted X-Forwarded-For with the real client IP. Keep TRUST_PROXY="1" here: without it, the API
       # would key rate limits on Caddy's container IP and collapse every user into one shared bucket.

@@ -2,7 +2,7 @@ import { BrowserWindow, shell } from "electron";
 import { forgetSecret, getSecret, setSecret } from "../store/secrets";
 import { log } from "../system/log";
 import { presentAsChrome, scPartition, scSession } from "./session";
-import { checkMayNavigate } from "./check-navigation";
+import { buildOAuthCookieDetails, checkExternalUrl, checkInitialUrl, checkMayNavigate, checkMayNavigateSubframe, isSoundCloudOAuthCookie, oauthCookieNeedsUpdate } from "./check-navigation";
 
 /**
  * The SoundCloud sign-in: its token, stored encrypted (safeStorage), comes from the browser sign-in (the window inside
@@ -14,10 +14,15 @@ export class SessionAuth {
     return getSecret("sessionToken");
   }
 
+  private async siteTokenCookie(ses: Electron.Session): Promise<Electron.Cookie | undefined> {
+    const cookies = await ses.cookies.get({ url: "https://soundcloud.com", name: "oauth_token" });
+    return cookies.find((cookie) => isSoundCloudOAuthCookie(cookie));
+  }
+
   /** After a restart: the cookie may still be there even if the encrypted copy was lost. */
   async restore(): Promise<boolean> {
     if (this.token()) return true;
-    const [cookie] = await scSession().cookies.get({ name: "oauth_token" });
+    const cookie = await this.siteTokenCookie(scSession());
     if (cookie?.value) setSecret("sessionToken", cookie.value);
     return !!cookie?.value;
   }
@@ -36,6 +41,8 @@ export class SessionAuth {
    * session and the app's next actions carry it. Resolves when the window is closed.
    */
   async check(url: string, parent: BrowserWindow | null): Promise<void> {
+    const startUrl = checkInitialUrl(url);
+    if (!startUrl) throw new Error("Refusing an unsafe SoundCloud check URL");
     if (this.checkWindow) {
       this.checkWindow.focus();
       return;
@@ -44,9 +51,9 @@ export class SessionAuth {
     const token = this.token();
     // signed in through the browser: the app's session has no site cookie yet
     if (token) {
-      const [cookie] = await ses.cookies.get({ name: "oauth_token" });
-      if (cookie?.value !== token) {
-        await ses.cookies.set({ url: "https://soundcloud.com", domain: ".soundcloud.com", path: "/", name: "oauth_token", value: token, secure: true, sameSite: "no_restriction", expirationDate: Date.now() / 1000 + 30 * 24 * 3600 });
+      const cookie = await this.siteTokenCookie(ses);
+      if (oauthCookieNeedsUpdate(cookie, token)) {
+        await ses.cookies.set(buildOAuthCookieDetails(token));
       }
     }
     const win = new BrowserWindow({
@@ -59,13 +66,13 @@ export class SessionAuth {
       title: "SoundCloud — check",
       autoHideMenuBar: true,
       backgroundColor: "#07050d",
-      webPreferences: { partition: scPartition(), sandbox: true, contextIsolation: true, nodeIntegration: false },
+      webPreferences: { partition: scPartition(), sandbox: true, contextIsolation: true, nodeIntegration: false, nodeIntegrationInSubFrames: false, webviewTag: false, allowRunningInsecureContent: false, navigateOnDragDrop: false },
     });
     this.checkWindow = win;
     log("main", "check: window opened");
     // what the site does with the sign-in cookie meanwhile (never its value): for the log
     const onCookie = (_e: Electron.Event, c: Electron.Cookie, cause: string, removed: boolean) => {
-      if (c.name === "oauth_token") log("main", `check: the site ${removed ? `removed the sign-in cookie (${cause})` : "set the sign-in cookie"}${!removed && c.value === token ? " (the same token)" : ""}`);
+      if (c.name === "oauth_token" && c.secure && (c.domain === "soundcloud.com" || c.domain === ".soundcloud.com")) log("main", `check: the site ${removed ? `removed the sign-in cookie (${cause})` : "set the sign-in cookie"}${!removed && c.value === token ? " (the same token)" : ""}`);
     };
     ses.cookies.on("changed", onCookie);
     // a navigation the site does itself (not a click that opens a new window) stays on SoundCloud and its sign-in
@@ -73,24 +80,40 @@ export class SessionAuth {
     win.webContents.on("will-navigate", (e, to) => {
       if (checkMayNavigate(to)) return;
       e.preventDefault();
-      if (/^https:\/\//i.test(to)) void shell.openExternal(to);
+      if (checkExternalUrl(to)) void shell.openExternal(to);
     });
     // links away from SoundCloud open in the real browser
     win.webContents.setWindowOpenHandler(({ url: to }) => {
-      if (/^https:\/\//.test(to)) void shell.openExternal(to);
+      if (checkExternalUrl(to)) void shell.openExternal(to);
       return { action: "deny" };
     });
+    win.webContents.on("will-redirect", (e) => {
+      const allowed = e.isMainFrame ? checkMayNavigate(e.url) : checkMayNavigateSubframe(e.url);
+      if (!allowed) {
+        e.preventDefault();
+        if (e.isMainFrame && checkExternalUrl(e.url)) void shell.openExternal(e.url);
+      }
+    });
+    win.webContents.on("will-frame-navigate", (e) => {
+      const allowed = e.isMainFrame ? checkMayNavigate(e.url) : checkMayNavigateSubframe(e.url);
+      if (!allowed) {
+        e.preventDefault();
+        if (e.isMainFrame && checkExternalUrl(e.url)) void shell.openExternal(e.url);
+      }
+    });
+    win.webContents.on("will-attach-webview", (e) => e.preventDefault());
+    const closed = new Promise<void>((resolve) => win.once("closed", () => {
+      this.checkWindow = null;
+      ses.cookies.removeListener("changed", onCookie);
+      log("main", "check: window closed");
+      resolve();
+    }));
     await win.loadURL("about:blank");
-    await presentAsChrome(win.webContents);
-    void win.loadURL(url);
-    await new Promise<void>((resolve) =>
-      win.on("closed", () => {
-        this.checkWindow = null;
-        ses.cookies.removeListener("changed", onCookie);
-        log("main", "check: window closed");
-        resolve();
-      }),
-    );
+    if (!win.isDestroyed()) {
+      await presentAsChrome(win.webContents);
+      if (!win.isDestroyed()) void win.loadURL(startUrl);
+    }
+    await closed;
     await this.adoptCookieToken();
   }
 
@@ -100,7 +123,7 @@ export class SessionAuth {
    * True when it changed.
    */
   async adoptCookieToken(): Promise<boolean> {
-    const [cookie] = await scSession().cookies.get({ name: "oauth_token" });
+    const cookie = await this.siteTokenCookie(scSession());
     const value = cookie?.value ?? "";
     if (!value || value === this.token()) return false;
     setSecret("sessionToken", value);

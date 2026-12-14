@@ -150,9 +150,20 @@ These are application-level limits, not filesystem reservations: SQLite, its WAL
 additional space, and multiple API processes must not write the same data directory. Operators should also enforce a
 filesystem/container volume quota, monitor free space and arrange backups/cleanup.
 
-Backups still use the shared 1 GiB quota and per-IP creation rate limit. These do not prevent a distributed actor
-from exhausting storage; operators need monitoring and additional admission controls. There is deliberately no
-persistent per-IP storage quota: it can block unrelated users behind NAT and follows a backup after an address changes.
+New backup slots use a SHA-256 proof-of-work challenge; existing backups remain readable and writable with their transfer
+key/write token and do not require proof. The 1 GiB quota reserves 15% for growth of existing copies; new slots also
+have a 20,000-slot ceiling and rolling global limits (200/hour, 1,000/day, 128 MiB/day). Proof challenges expire in ten
+minutes and are bound to the backup ID. IP and optional device limits are supplementary friction only: IP limits can
+penalize NAT users, device registration is free, and neither blocks a distributed attacker. Global budgets can still
+be exhausted deliberately, so they limit impact rather than eliminate denial of service.
+
+`BACKUP_CREATE_MODE=compat` (default) accepts old clients in a separate, tighter legacy budget (2 new slots/day/IP,
+50/day and 16 MiB/day globally). Deploy the server first in compat mode, then release clients. After adoption, set
+`BACKUP_CREATE_MODE=enforce`; missing proof then returns HTTP 428 for new slots only. Set a persistent random
+`BACKUP_SERVER_SECRET` and keep it unchanged across restarts: otherwise outstanding challenges expire on restart.
+Existing backup IDs, transfer keys, write tokens, and SCB1 AES-GCM payloads are unchanged. SQLite schema additions are
+created at startup; no backup-table rewrite is required. Keep server replicas on the same SQLite-backed storage only
+if the existing single-writer deployment constraint is respected.
 
 The listening endpoint uses hourly anonymous track counters, at most 100,000 distinct track/hour buckets. It includes
 the partially overlapping first hour, so counts may overestimate the last 24 hours by up to one hour. When the limit

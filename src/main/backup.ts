@@ -7,6 +7,7 @@ import { mergeOwnLyrics, ownLyricsData } from "./lyrics";
 import { adoptFriendSecret, api, friendSecret, serverBase } from "./social";
 import { ScError } from "./soundcloud";
 import { backupId, backupWriteToken, cleanKey, newBackupKey, openBackup, sealBackup } from "./backup-crypto";
+import { uploadBackupWithProof, type BackupChallenge } from "./backup-pow";
 import { getSecret, setSecret } from "./store/secrets";
 import { log } from "./system/log";
 
@@ -41,6 +42,7 @@ function payload(): Payload {
 const fingerprint = (p: Payload) => createHash("sha256").update(JSON.stringify({ ...p, at: 0 })).digest("hex");
 
 let last: { at: number; fingerprint: string } | null = null;
+let slotConfirmedKey: string | null = null;
 let failed = "";
 
 export function backupStatus(): BackupStatus {
@@ -54,14 +56,28 @@ export async function backupNow(force = false): Promise<BackupStatus> {
   // nothing here yet worth keeping: no key, no copy
   if (!getSecret("backupKey") && !p.likes.liked.length && !p.likes.playlists?.length && !JSON.parse(p.playlists).playlists.length && !Object.keys(p.ownLyrics).length && !p.friend) return backupStatus();
   let key = getSecret("backupKey");
+  let newlyGenerated = false;
   if (!key) {
     key = newBackupKey();
     setSecret("backupKey", key);
+    slotConfirmedKey = null;
+    newlyGenerated = true;
   }
   const fp = fingerprint(p);
   if (!force && last?.fingerprint === fp) return backupStatus();
   try {
-    await api("PUT", `/v1/backup/${backupId(key)}`, { raw: sealBackup(key, p), auth: false, headers: { "x-backup-write": backupWriteToken(key) }, timeout: 60_000 });
+    const id = backupId(key);
+    const raw = sealBackup(key, p);
+    const deviceSecret = friendSecret();
+    await uploadBackupWithProof({
+      put: async (slotId, body, headers) => {
+        const requestHeaders = { ...headers };
+        if (deviceSecret && headers["x-backup-pow"]) requestHeaders.authorization = `Bearer ${deviceSecret}`;
+        await api("PUT", `/v1/backup/${slotId}`, { raw: body, auth: false, headers: requestHeaders, timeout: 60_000 });
+      },
+      challenge: async (slotId) => api<BackupChallenge>("POST", "/v1/backup/challenge", { auth: false, body: { id: slotId } }),
+    }, { id, writeToken: backupWriteToken(key), raw, knownExisting: !newlyGenerated && slotConfirmedKey === key });
+    slotConfirmedKey = key;
     last = { at: Date.now(), fingerprint: fp };
     failed = "";
   } catch (e) {
@@ -96,6 +112,7 @@ export async function restoreBackup(typed: string, replaceCode = false): Promise
   }
   if (code !== "differs") {
     setSecret("backupKey", key);
+    slotConfirmedKey = key;
     last = null;
   }
   return { likes, playlists, lyrics, code };
