@@ -16,6 +16,7 @@ const testDataDir = mkdtempSync(join(tmpdir(), "moonwave-routes-"));
 process.env.DATA_DIR = testDataDir;
 const { db } = await import("../src/db.ts");
 const { route, pruneThemeDrafts } = await import("../src/routes.ts");
+const { rooms } = await import("../src/room-routes.ts");
 
 const server = createServer(async (req, res) => {
   try {
@@ -184,6 +185,35 @@ test("theme count limit survives concurrent creation", async () => {
   for (let i = 0; i < 29; i++) insert.run(`quota${String(i).padStart(5, "0")}`, row.id, "quota", "", "{}", "", Date.now());
   const results = await Promise.all(Array.from({ length: 3 }, () => api("POST", "/v1/themes", { secret: owner.secret, body: { name: "quota", look: LOOK, css: "" } })));
   assert.deepEqual(results.map((r) => r.status).sort(), [201, 409, 409]);
+});
+
+test("creating a theme after its device was deleted is refused", async () => {
+  const owner = await device("create race owner");
+  const deviceId = Number(db.prepare("SELECT id FROM devices WHERE code = ? ORDER BY id DESC LIMIT 1").get(owner.code)!.id);
+  const oldSeen = Date.now() - 120_000;
+  db.prepare("UPDATE devices SET seen = ? WHERE id = ?").run(oldSeen, deviceId);
+  const body = JSON.stringify({ name: "create race", look: LOOK, css: "" });
+  const req = request(`${BASE}/v1/themes`, { method: "POST", headers: { authorization: `Bearer ${owner.secret}`, "x-test-ip": freshIp(), "content-type": "application/json", "content-length": Buffer.byteLength(body) } });
+  const response = new Promise<number>((resolve, reject) => {
+    req.on("response", (res) => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+    req.on("error", reject);
+  });
+  req.write(body.slice(0, 10));
+  try {
+    // `me` bumps `seen` before it starts waiting for the rest of the body; that bump is the signal that the
+    // request is inside createTheme, so deleting the device now exercises the post-body existence check.
+    const deadline = Date.now() + 10_000;
+    while (Number((db.prepare("SELECT seen FROM devices WHERE id = ?").get(deviceId) as { seen: number }).seen) === oldSeen) {
+      if (Date.now() > deadline) throw new Error("create request did not start");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal((await api("DELETE", "/v1/me", { secret: owner.secret })).status, 204);
+    req.end(body.slice(10));
+    assert.equal(await response, 401);
+    assert.equal(Number((db.prepare("SELECT COUNT(*) AS n FROM themes WHERE author = ?").get(deviceId) as { n: number }).n), 0);
+  } finally {
+    req.destroy();
+  }
 });
 
 test("theme storage quota accounts for orphaned files and concurrent uploads", async () => {
@@ -356,15 +386,22 @@ test("deleting a theme removes its files and queues a file that cannot be remove
   const owner = await device("delete retry owner");
   const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "delete retry", look: LOOK, css: "" } });
   const id = made.body.id as string;
-  const name = "delete-not-a-regular-file", path = join(testDataDir, "themes", name);
+  const dir = join(testDataDir, "themes");
+  const preview = "delete-ok-preview.png";
+  writeFileSync(join(dir, preview), PNG);
+  const name = "delete-not-a-regular-file", path = join(dir, name);
   mkdirSync(path);
   writeFileSync(join(path, "child"), "x");
-  db.prepare("UPDATE themes SET bg = ?, published = 1 WHERE id = ?").run(name, id);
+  db.prepare("UPDATE themes SET bg = ?, preview = ?, published = 1 WHERE id = ?").run(name, preview, id);
   try {
     assert.equal((await api("DELETE", `/v1/themes/${id}`, { secret: owner.secret })).status, 204);
     assert.equal(db.prepare("SELECT id FROM themes WHERE id = ?").get(id), undefined);
+    assert.equal(existsSync(join(dir, preview)), false, "removable files are deleted immediately");
     assert.ok(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name), "the failed removal is queued for retry");
-  } finally { rmSync(path, { recursive: true, force: true }); }
+  } finally {
+    rmSync(join(dir, preview), { force: true });
+    rmSync(path, { recursive: true, force: true });
+  }
   await pruneThemeDrafts();
   assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(name), undefined);
 });
@@ -418,4 +455,62 @@ test("leaving removes the device's workshop files and retries the ones it could 
   } finally { rmSync(stuck, { recursive: true, force: true }); }
   await pruneThemeDrafts();
   assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get("leave-stuck.png"), undefined);
+});
+
+test("leaving also removes the device from its listening room", async () => {
+  const owner = await device("leave room owner");
+  const made = await api("POST", "/v1/rooms", { secret: owner.secret, body: {} });
+  assert.equal(made.status, 201);
+  const deviceId = Number(db.prepare("SELECT id FROM devices WHERE code = ? ORDER BY id DESC LIMIT 1").get(owner.code)!.id);
+  assert.ok(rooms.roomOf(deviceId), "the device is a room member");
+  assert.equal((await api("DELETE", "/v1/me", { secret: owner.secret })).status, 204);
+  assert.equal(rooms.roomOf(deviceId), undefined, "the room membership is removed");
+});
+
+test("replacing a theme file queues an old file that cannot be removed and retries it later", async () => {
+  const owner = await device("replace retry owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "replace retry", look: LOOK, css: "" } });
+  const id = made.body.id as string;
+  const dir = join(testDataDir, "themes");
+  const stuckName = "replace-stuck.png", stuckPath = join(dir, stuckName);
+  mkdirSync(stuckPath);
+  writeFileSync(join(stuckPath, "child"), "x");
+  db.prepare("UPDATE themes SET bg = ? WHERE id = ?").run(stuckName, id);
+  try {
+    assert.equal((await api("PUT", `/v1/themes/${id}/background`, { secret: owner.secret, raw: PNG })).status, 204);
+    const updated = db.prepare("SELECT bg FROM themes WHERE id = ?").get(id) as { bg: string };
+    assert.notEqual(updated.bg, stuckName);
+    assert.ok(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(stuckName));
+  } finally { rmSync(stuckPath, { recursive: true, force: true }); }
+  await pruneThemeDrafts();
+  assert.equal(db.prepare("SELECT name FROM theme_cleanup_files WHERE name = ?").get(stuckName), undefined);
+});
+
+test("an upload that was already waiting when the owner leaves does not leave an orphaned file", async () => {
+  const owner = await device("leave race owner");
+  const made = await api("POST", "/v1/themes", { secret: owner.secret, body: { name: "leave race", look: LOOK, css: "" } });
+  const id = made.body.id as string;
+  const dir = join(testDataDir, "themes");
+  const before = new Set(readdirSync(dir));
+  const stale = Date.now() - 49 * 3600000;
+  db.prepare("UPDATE themes SET draft_updated = ? WHERE id = ?").run(stale, id);
+  const req = request(`${BASE}/v1/themes/${id}/background`, { method: "PUT", headers: { authorization: `Bearer ${owner.secret}`, "x-test-ip": freshIp(), "content-length": PNG.length } });
+  const response = new Promise<number>((resolve, reject) => {
+    req.on("response", (res) => { res.resume(); res.on("end", () => resolve(res.statusCode!)); });
+    req.on("error", reject);
+  });
+  req.write(PNG.subarray(0, 4));
+  try {
+    const deadline = Date.now() + 10_000;
+    while (Number((db.prepare("SELECT draft_updated FROM themes WHERE id = ?").get(id) as { draft_updated: number }).draft_updated) === stale) {
+      if (Date.now() > deadline) throw new Error("upload did not start");
+      await new Promise((resolve) => setTimeout(resolve, 10));
+    }
+    assert.equal((await api("DELETE", "/v1/me", { secret: owner.secret })).status, 204);
+    req.end(PNG.subarray(4));
+    assert.equal(await response, 404);
+    assert.deepEqual(readdirSync(dir).filter((n) => !before.has(n)), []);
+  } finally {
+    req.destroy();
+  }
 });

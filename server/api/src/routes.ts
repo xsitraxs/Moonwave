@@ -148,8 +148,6 @@ async function putNow(c: Ctx) {
 /** Forget this device and everything it sent or shared. */
 async function deleteMe(c: Ctx) {
   const d = me(c);
-  const room = rooms.roomOf(Number(d.id));
-  if (room) rooms.leave(room.id, Number(d.id));
   // Under the theme lock so an upload in flight cannot write a file the cascade would orphan: the row, its file
   // names (queued first, in the same transaction) and the device go together; the files are removed right after.
   await withThemeWrite(async () => {
@@ -163,6 +161,9 @@ async function deleteMe(c: Ctx) {
       run("DELETE FROM devices WHERE id = ?", d.id);
       bump(...friends);
     });
+    // Leave any active room after the device row is gone so another request cannot rejoin while waiting on the lock.
+    const room = rooms.roomOf(Number(d.id));
+    if (room) rooms.leave(room.id, Number(d.id));
     await drainThemeCleanup(names);
   });
   send(c.res, 204, null);
@@ -619,7 +620,8 @@ async function createTheme(c: Ctx) {
   const d = me(c);
   limit(`theme:${d.id}`, 10, DAY);
   const body = await readJson(c.req, 64 * 1024);
-  // Check after reading the body: no await between the count and insert, even for concurrent requests.
+  // Check after reading the body: no await between the checks and insert, even for concurrent requests.
+  if (!one("SELECT 1 FROM devices WHERE id = ?", d.id)) fail(401, "who are you");
   if (Number(one("SELECT COUNT(*) AS n FROM themes WHERE author = ?", d.id)?.n) >= 30) fail(409, "theme limit reached");
   const id = randomBytes(8).toString("base64url").slice(0, 10);
   run(
@@ -709,13 +711,16 @@ async function saveThemeFile(c: Ctx, body: Buffer, type: string, which: "bg" | "
     const file = await open(path, "wx");
     try {
       try { await file.writeFile(body); } finally { await file.close(); }
-      if (which === "bg") run("UPDATE themes SET bg = ?, bg_type = ? WHERE id = ?", name, type, t.id);
-      else run("UPDATE themes SET preview = ?, published = 1 WHERE id = ?", name, t.id);
+      tx(() => {
+        if (which === "bg") run("UPDATE themes SET bg = ?, bg_type = ? WHERE id = ?", name, type, t.id);
+        else run("UPDATE themes SET preview = ?, published = 1 WHERE id = ?", name, t.id);
+        if (old) queueThemeCleanup([old]);
+      });
     } catch (e) {
-      await discardThemeFiles([name]);
+      await cleanupUnsavedThemeFile(name);
       throw e;
     }
-    if (old) await discardThemeFiles([old]);
+    if (old) await drainThemeCleanup([old]);
   });
   send(c.res, 204, null);
 }
@@ -771,10 +776,11 @@ async function vote(c: Ctx, kind: "like" | "install" | "report") {
   send(c.res, 200, { likes: now.likes, installs: now.installs, liked: kind === "like" ? !had : undefined });
 }
 
-/**
+/*
  * Everything the workshop writes to disk goes through the promises API: a background may be 25 MB, and a synchronous
  * write or stat would keep the one thread that answers every request busy for as long as the disk takes.
  */
+
 /** The file names a theme row refers to, in bg then preview order. */
 function themeFileNames(row: Row): string[] {
   return [row.bg ? String(row.bg) : "", row.preview ? String(row.preview) : ""].filter(Boolean);
@@ -798,12 +804,14 @@ async function drainThemeCleanup(names?: string[]): Promise<void> {
   }
 }
 
-/** Delete files no row refers to anymore; one whose removal fails stays queued for the next cleanup run. */
-async function discardThemeFiles(names: string[]): Promise<void> {
-  const files = names.filter(Boolean);
-  if (!files.length) return;
-  queueThemeCleanup(files);
-  await drainThemeCleanup(files);
+/** Remove an uncommitted upload file directly first so a SQLite error (e.g. SQLITE_FULL) cannot block unlinking it. */
+async function cleanupUnsavedThemeFile(name: string): Promise<void> {
+  try {
+    await rm(join(DATA, "themes", name), { force: true });
+  } catch (e) {
+    console.error("theme cleanup:", e);
+    try { queueThemeCleanup([name]); } catch (qe) { console.error("theme cleanup queue:", qe); }
+  }
 }
 
 /** Expire abandoned drafts, never published themes. Shared lock prevents races with uploads. */
