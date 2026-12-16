@@ -33,6 +33,16 @@ node test/rooms-live.ts                  # комнаты прослушиван
 Из корня репозитория: `npm run test:server` (юнит-тесты сервера) и `npm run typecheck:server`. Подробности о
 развёртывании, переменных окружения и модерации — в [server/README.md](../server/README.md).
 
+### Проверки аудио и пользовательских сценариев
+
+`npm test` включает `scripts/player-sim/player.test.mjs`: реальный player state и audio engine запускаются
+против поддельных `<audio>`-элементов и заглушённого IPC-моста (`scripts/player-sim/dom.mjs`, `stubs/sky.mjs`).
+Там проверяются play/pause в ходе загрузки и обновления URL, переход к следующему треку/кроссфейд и ограниченное
+восстановление после отказов; тесты не открывают аудиоустройство и не обращаются к SoundCloud. Это наиболее
+надёжный сквозной уровень для renderer в текущей инфраструктуре (Electron UI/browser automation не настроены).
+Pure storage tests в `src/main/store/sealed.test.ts` проверяют выбор и восстановление предыдущего запечатанного
+значения без Electron; `secureStorage.test.ts` проверяет планирование/распознавание формата.
+
 Перед pull request прогоните `npm test`, `npm run typecheck`, `npm run test:server`, `npm run typecheck:server` и
 `npm run lint` — то же самое делает CI. Если менялась нативная часть синхронизации текстов, ещё
 `npm run build:native` и `cargo test --locked --manifest-path native/moonwave-sync/Cargo.toml`: без собранного
