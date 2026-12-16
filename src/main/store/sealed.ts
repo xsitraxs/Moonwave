@@ -14,6 +14,15 @@ export function olds(all: Sealed, key: string): string[] {
   return Array.isArray(v) ? v.filter((x): x is string => typeof x === "string" && !!x) : [];
 }
 
+/** Finds and installs the newest earlier value that can be opened. Returns its sealed form, or null unchanged. */
+export function restoreOld(all: Sealed, key: string, current: string, canOpen: (sealed: string) => boolean): string | null {
+  const previous = olds(all, key).find(canOpen);
+  if (!previous) return null;
+  all[key] = previous;
+  keepOld(all, key, current, previous);
+  return previous;
+}
+
 /** Puts `sealed` first among the earlier values (once), drops `drop`, keeps the newest KEEP_OLD. */
 export function keepOld(all: Sealed, key: string, sealed: string, drop?: string) {
   all[oldKey(key)] = [sealed, ...olds(all, key).filter((s) => s !== sealed && s !== drop)].slice(0, KEEP_OLD);

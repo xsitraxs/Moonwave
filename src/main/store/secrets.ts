@@ -2,7 +2,7 @@ import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, safeStorage } from "electron";
 import { log } from "../system/log";
-import { dropOrphans, forgetAll, keepOld, olds, type Sealed } from "./sealed";
+import { dropOrphans, forgetAll, keepOld, restoreOld, type Sealed } from "./sealed";
 import { SECRETS_DISABLED_SUFFIX, looksLikeSecretsFile, planForBackend, storageBackendForPlatform, type StoragePlan } from "@shared/secureStorage";
 
 /**
@@ -149,14 +149,12 @@ export function getSecret(key: Key): string | null {
     return value;
   }
   // sealed with a key this run doesn't have: an older value that opens is the one to use
-  const back = olds(all, key).find((s) => open(s) !== null);
+  const back = restoreOld(all, key, sealed, (s) => open(s) !== null);
   if (!back) {
     log("main", `secret ${key} can't be opened (kept as it is)`);
     return null;
   }
   log("main", `secret ${key} can't be opened: an earlier one is put back`);
-  all[key] = back;
-  keepOld(all, key, sealed, back);
   save(all);
   const restored = open(back)!;
   memory.set(key, restored);

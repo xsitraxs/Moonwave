@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { dropOrphans, forgetAll, keepOld, KEEP_OLD, olds, type Sealed } from "./sealed.ts";
+import { dropOrphans, forgetAll, keepOld, KEEP_OLD, olds, restoreOld, type Sealed } from "./sealed.ts";
 
 test("a replaced account value is kept, newest first, at most KEEP_OLD of them", () => {
   const all: Sealed = {};
@@ -19,6 +19,15 @@ test("signing out forgets the value and every earlier copy, and nothing else", (
   assert.equal(forgetAll(before, "sessionToken"), true);
   assert.deepEqual(before, {});
   assert.equal(forgetAll({}, "sessionToken"), false);
+});
+
+test("an unreadable current secret restores the newest valid prior copy without disturbing unrelated values", () => {
+  const all: Sealed = { sessionToken: "unreadable", "sessionToken~old": ["also-bad", "good-old", "older"], proxyPassword: "untouched" };
+  assert.equal(restoreOld(all, "sessionToken", "unreadable", (value) => value === "good-old"), "good-old");
+  assert.deepEqual(all, { sessionToken: "good-old", "sessionToken~old": ["unreadable", "also-bad", "older"], proxyPassword: "untouched" });
+  const before = structuredClone(all);
+  assert.equal(restoreOld(all, "missing", "bad", () => false), null);
+  assert.deepEqual(all, before, "no valid copy means no mutation");
 });
 
 test("a malformed ~old entry reads as no earlier values", () => {
