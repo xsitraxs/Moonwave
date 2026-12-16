@@ -1,6 +1,6 @@
 import { createServer } from "node:http";
 import { HttpError, ipOf, limit, send, trustProxyFrom } from "./http.ts";
-import { route } from "./routes.ts";
+import { pruneThemeDrafts, route } from "./routes.ts";
 
 /**
  * Moonwave's own server: the track messenger (friend codes, no accounts), the theme workshop and a pseudonymous
@@ -29,6 +29,7 @@ const server = createServer(async (req, res) => {
 
 server.requestTimeout = 60_000;
 server.headersTimeout = 15_000;
+void pruneThemeDrafts().catch((e: unknown) => console.error("theme draft cleanup:", e));
 server.listen(PORT, () => console.log(`Moonwave api on :${PORT}`));
 
 for (const sig of ["SIGINT", "SIGTERM"] as const) process.on(sig, () => server.close(() => process.exit(0)));
