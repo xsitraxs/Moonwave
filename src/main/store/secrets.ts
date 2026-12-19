@@ -110,9 +110,12 @@ export function secretsEphemeral(): boolean {
 }
 
 const save = (all: Sealed) => {
-  writeFileSync(path(), JSON.stringify(all), { mode: 0o600 });
-  // a file written before keeps its mode: this user only (no-op on Windows)
-  if (process.platform !== "win32") chmodSync(path(), 0o600);
+  const target = path();
+  const temporary = `${target}.tmp`;
+  writeFileSync(temporary, JSON.stringify(all), { mode: 0o600 });
+  // Restrict the temporary file before it becomes visible as the live secrets file.
+  if (process.platform !== "win32") chmodSync(temporary, 0o600);
+  renameSync(temporary, target);
 };
 
 function load(): Sealed {

@@ -24,7 +24,7 @@ export function cachedAlternatives(trackId: number, tolerance: number): number[]
 
 export function rememberAlternatives(trackId: number, tolerance: number, ids: number[]) {
   const entries: Record<string, Entry> = { ...cache().get().entries, [String(trackId)]: { at: Date.now(), ids, tolerance, v: MATCH_VERSION } };
-  const keys = Object.keys(entries);
+  const keys = Object.keys(entries).sort((a, b) => (entries[a]?.at ?? 0) - (entries[b]?.at ?? 0));
   if (keys.length > LIMIT) for (const k of keys.slice(0, keys.length - LIMIT)) delete entries[k];
   cache().patch({ entries });
 }

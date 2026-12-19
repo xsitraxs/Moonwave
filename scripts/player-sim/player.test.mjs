@@ -168,6 +168,77 @@ test("a crossfade lasts as long as the outgoing track has left once the next str
   assert.equal(streamsOf(8), 1, "the next stream was fetched twice");
 });
 
+test("seeking during crossfade preparation cancels the pending deck and keeps the current track", async () => {
+  engine.setCrossfade(6);
+  let release;
+  handlers["data:stream"] = (id) => (id === 32 ? new Promise((resolve) => (release = () => resolve(stream(id)))) : stream(id));
+  player.playFrom([T(31), T(32)], 0, { kind: "static" });
+  await flush();
+  const from = playing();
+  from.meta(200);
+  from.tick(195);
+  await flush();
+  assert.ok(release, "crossfade should be waiting for the next stream");
+
+  player.seek(60);
+  release();
+  await flush();
+  const state = usePlayer.getState();
+  assert.equal(state.queue[state.index]?.id, 31, "the prepared track switched in after seeking backward");
+  assert.ok(playing().src.includes("/31/"));
+  assert.equal(playing().currentTime, 60);
+});
+
+test("manual Next while a crossfade is preparing invalidates the old prepared load", async () => {
+  engine.setCrossfade(6);
+  let release;
+  let first = true;
+  handlers["data:stream"] = (id) => {
+    if (id === 42 && first) {
+      first = false;
+      return new Promise((resolve) => (release = () => resolve(stream(id))));
+    }
+    return stream(id);
+  };
+  player.playFrom([T(41), T(42), T(43)], 0, { kind: "static" });
+  await flush();
+  const from = playing();
+  from.meta(200);
+  from.tick(195);
+  await flush();
+  assert.ok(release, "crossfade should be waiting for the next stream");
+
+  player.next();
+  await flush();
+  release();
+  await flush();
+  const state = usePlayer.getState();
+  assert.equal(state.queue[state.index]?.id, 42);
+  assert.ok(playing().src.includes("/42/"));
+  assert.notEqual(state.status, "error");
+});
+
+test("moving the queue tail during crossfade preparation cancels the stale upcoming track", async () => {
+  engine.setCrossfade(6);
+  let release;
+  handlers["data:stream"] = (id) => (id === 52 ? new Promise((resolve) => (release = () => resolve(stream(id)))) : stream(id));
+  player.playFrom([T(51), T(52), T(53)], 0, { kind: "static" });
+  await flush();
+  const from = playing();
+  from.meta(200);
+  from.tick(195);
+  await flush();
+  assert.ok(release, "crossfade should be waiting for the next stream");
+
+  player.move(2, 1);
+  release();
+  await flush();
+  const state = usePlayer.getState();
+  assert.equal(state.queue[state.index]?.id, 51);
+  assert.equal(state.queue[state.index + 1]?.id, 53, "the moved queue order should be retained");
+  assert.ok(playing().src.includes("/51/"));
+});
+
 test("a list where nothing plays is not walked forever with repeat on", async () => {
   handlers["data:stream"] = async () => {
     throw Object.assign(new Error("drm"), { code: "unavailable" });

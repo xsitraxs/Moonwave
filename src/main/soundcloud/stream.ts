@@ -5,7 +5,7 @@ import { isPlayable, type RawTranscoding } from "./mappers";
  * first, then 160 kbps, then 96; for "low" 96 kbps first), progressive MP3 (being retired), MP3 HLS. Full streams always
  * beat 30 s snippets.
  */
-export function pickTranscoding(list: RawTranscoding[], quality: "high" | "low" = "high"): RawTranscoding | null {
+export function rankTranscodings(list: RawTranscoding[], quality: "high" | "low" = "high"): RawTranscoding[] {
   const score = (t: RawTranscoding) => {
     const protocol = t.format?.protocol;
     const mime = t.format?.mime_type ?? "";
@@ -22,5 +22,9 @@ export function pickTranscoding(list: RawTranscoding[], quality: "high" | "low" 
     if (t.snipped) s -= 1000;
     return s;
   };
-  return list.filter(isPlayable).sort((a, b) => score(b) - score(a))[0] ?? null;
+  return list.filter(isPlayable).sort((a, b) => score(b) - score(a));
+}
+
+export function pickTranscoding(list: RawTranscoding[], quality: "high" | "low" = "high"): RawTranscoding | null {
+  return rankTranscodings(list, quality)[0] ?? null;
 }

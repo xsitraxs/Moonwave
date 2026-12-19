@@ -30,10 +30,15 @@ export class ClientId {
    * After api-v2 rejected a request: search again, unless the id was found only minutes ago (a 403 can also mean a
    * private resource, which must not send us to soundcloud.com every time). Returns whether the id changed.
    */
-  async recheck(): Promise<boolean> {
+  async recheck(usedClientId?: string): Promise<boolean> {
     const saved = store().get().clientId;
+    // Another concurrent request already replaced the value that this request used. Retry with it instead of
+    // treating this request's late 401 as evidence that the freshly discovered id is invalid.
+    if (usedClientId && saved?.value && saved.value !== usedClientId) return true;
     if (saved && Date.now() - saved.at < 10 * 60 * 1000) return false;
-    return (await this.refresh()) !== saved?.value;
+    const previous = usedClientId ?? saved?.value;
+    const refreshed = await this.refresh();
+    return previous !== undefined && refreshed !== previous;
   }
 
   learn(id: string) {
