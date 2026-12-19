@@ -80,18 +80,26 @@ export class SessionAuth {
       if (/^https:\/\//.test(to)) void shell.openExternal(to);
       return { action: "deny" };
     });
-    await win.loadURL("about:blank");
-    await presentAsChrome(win.webContents);
-    void win.loadURL(url);
-    await new Promise<void>((resolve) =>
-      win.on("closed", () => {
-        this.checkWindow = null;
-        ses.cookies.removeListener("changed", onCookie);
+    const closed = new Promise<void>((resolve) => {
+      win.once("closed", () => {
         log("main", "check: window closed");
         resolve();
-      }),
-    );
-    await this.adoptCookieToken();
+      });
+    });
+    try {
+      await win.loadURL("about:blank");
+      if (win.isDestroyed()) return;
+      await presentAsChrome(win.webContents);
+      if (win.isDestroyed()) return;
+      void win.loadURL(url).catch(() => undefined);
+      await closed;
+      await this.adoptCookieToken();
+    } finally {
+      ses.cookies.removeListener("changed", onCookie);
+      if (this.checkWindow === win) this.checkWindow = null;
+      // A failed preparation must not leave a hidden window or a stuck single-window lock.
+      if (!win.isDestroyed()) win.close();
+    }
   }
 
   /**

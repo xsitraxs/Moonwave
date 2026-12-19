@@ -206,6 +206,8 @@ let starts = 0;
 function start(index: number, opts: { autoplay?: boolean; startAt?: number } = {}) {
   const track = get().queue[index];
   if (!track) return;
+  // Any pending async advance belongs to the old selection; it must not override this explicit track pick.
+  advanceGeneration++;
   // any auto-skip armed for a previous failure must not skip the track the person just picked
   window.clearTimeout(skipTimer);
   const gen = ++starts;
@@ -540,7 +542,9 @@ subscribeActivity(() => {
   if (getActivity() !== "hidden") usePosition.setState({ position: engine.currentTime() });
 });
 
+let advanceGeneration = 0;
 async function advance(auto: boolean) {
+  const generation = ++advanceGeneration;
   // a next track already queued starts at once (start() tops the queue up behind it); waiting for the fill first put a
   // network round trip between two tracks whenever three or fewer were left
   let next = nextIndex(get().index, false);
@@ -558,6 +562,8 @@ async function advance(auto: boolean) {
     } finally {
       stop();
     }
+    // Multiple Next presses can await the same refill. Only the latest one may advance the queue.
+    if (generation !== advanceGeneration) return;
     // the fill was waiting: a pause that came in the meantime (the person, the sleep timer) must not be undone by an
     // automatic next track — a manual next() (auto false) still starts it
     if (auto && get().status === "paused") return;
@@ -687,6 +693,7 @@ export const player = {
   toggleShuffle() {
     // the room's order is the host's
     if (remote) return;
+    engine.cancelUpcomingPrefetch();
     const s = get();
     const current = s.queue[s.index];
     const played = s.queue.slice(0, s.index + 1);
@@ -718,6 +725,7 @@ export const player = {
   },
   playNext(track: Track) {
     if (remote) return remote.playNext(track);
+    engine.cancelUpcomingPrefetch();
     const { queue, index, autoFrom } = get();
     if (index < 0) return player.playFrom([track], 0, { kind: "static" });
     const item = { ...track };
@@ -732,6 +740,7 @@ export const player = {
   },
   addToQueue(track: Track) {
     if (remote) return remote.addToQueue(track);
+    engine.cancelUpcomingPrefetch();
     const { queue, index, autoFrom } = get();
     if (index < 0) return player.playFrom([track], 0, { kind: "static" });
     const item = { ...track };
@@ -751,6 +760,7 @@ export const player = {
    */
   appendMany(tracks: Track[], opts?: { silent?: boolean }) {
     if (remote || !tracks.length) return;
+    engine.cancelUpcomingPrefetch();
     const { queue, index, autoFrom } = get();
     if (index < 0) return;
     const items = tracks.map((t) => ({ ...t }));
@@ -769,6 +779,7 @@ export const player = {
    */
   takeOverUpcoming(tracks: Track[]) {
     if (remote || !tracks.length) return;
+    engine.cancelUpcomingPrefetch();
     const { queue, index } = get();
     if (index < 0) return;
     const items = tracks.map((t) => ({ ...t }));
@@ -785,6 +796,7 @@ export const player = {
     if (remote) return;
     const { queue, index, autoFrom } = get();
     if (autoFrom < 0) return;
+    engine.cancelUpcomingPrefetch();
     const from = Math.max(autoFrom, index + 1);
     set({ queue: [...queue.slice(0, from), ...queue.slice(from).filter((t) => manual.has(t))], autoFrom: -1 });
   },
@@ -798,19 +810,25 @@ export const player = {
   removeAt(i: number) {
     const { queue, index, autoFrom } = get();
     if (remote || i === index || i < 0 || i >= queue.length) return;
+    engine.cancelUpcomingPrefetch();
     set({ queue: queue.filter((_, k) => k !== i), index: i < index ? index - 1 : index, autoFrom: autoFrom > i ? autoFrom - 1 : autoFrom });
   },
   /** Drag in the queue panel: move upcoming item `from` to `to` (queue indexes). */
   move(from: number, to: number) {
-    const { queue, index } = get();
-    if (remote || from === to || from === index || to <= index) return;
+    const { queue, index, autoFrom } = get();
+    if (remote || from === to || from <= index || to <= index || from < 0 || to < 0 || from >= queue.length || to >= queue.length) return;
+    engine.cancelUpcomingPrefetch();
+    const automatic = autoFrom >= 0 ? new Set(queue.slice(autoFrom)) : null;
     const q = [...queue];
     const [item] = q.splice(from, 1);
     q.splice(to, 0, item!);
-    set({ queue: q });
+    const firstAuto = automatic ? q.findIndex((track) => automatic.has(track)) : -1;
+    const nextAutoFrom = firstAuto >= 0 ? Math.max(index + 1, firstAuto) : -1;
+    set({ queue: q, autoFrom: nextAutoFrom });
   },
   clearUpcoming() {
     if (remote) return;
+    engine.cancelUpcomingPrefetch();
     rebuild++;
     const { queue, index } = get();
     set({ queue: queue.slice(0, index + 1), pending: [], source: { kind: "static" }, autoFrom: -1 });

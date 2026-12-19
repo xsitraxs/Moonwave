@@ -36,7 +36,9 @@ export class ScHttp {
   private inflight = new Map<string, Promise<unknown>>();
   private pausedUntil = 0;
   private active = 0;
-  private waiting: (() => void)[] = [];
+  private waiting: { wake: () => void; wait: Promise<void> }[] = [];
+  /** Invalidates GETs that began before a list-changing write. */
+  private listEpoch = 0;
 
   constructor(
     private readonly clientId: ClientId,
@@ -52,6 +54,7 @@ export class ScHttp {
 
   /** A write (♥, follow, playlist edit) changed lists and profiles: keep the track metadata, drop the rest (cache-policy.ts). */
   clearListCache() {
+    this.listEpoch++;
     this.cache.retain(survivesListWrite);
   }
 
@@ -79,9 +82,10 @@ export class ScHttp {
       if (running) return running as Promise<T>;
     }
 
-    const run = this.slot(() => this.send<T>(url, method, token, opts.body)).then((data) => {
-      // LruCache.set makes room first: the cache never holds more than CACHE_LIMIT entries
-      if (method === "GET" && opts.ttl) this.cache.set(key, { at: Date.now(), ttl: opts.ttl, data });
+    const epoch = this.listEpoch;
+    const run = this.send<T>(url, method, token, opts.body).then((data) => {
+      // A GET already in flight when a like/follow/playlist write began must not repopulate stale list data.
+      if (method === "GET" && opts.ttl && epoch === this.listEpoch) this.cache.set(key, { at: Date.now(), ttl: opts.ttl, data });
       return data;
     });
     if (method === "GET") {
@@ -95,13 +99,50 @@ export class ScHttp {
   }
 
   private async slot<T>(fn: () => Promise<T>): Promise<T> {
-    if (this.active >= MAX_PARALLEL) await new Promise<void>((r) => this.waiting.push(r));
-    this.active++;
+    // Wait outside the scarce request capacity, retaining our FIFO position while a short shared pause expires.
+    // Long server pauses fail fast and remove/wake a queued waiter so no later request can be stranded.
+    let ticket: { wake: () => void; wait: Promise<void> } | null = null;
+    let acquired = false;
     try {
+      for (;;) {
+        const pause = this.pausedUntil - Date.now();
+        if (pause > 15_000) throw new ScError("rate_limited", `SoundCloud asks to slow down (retry in ${Math.ceil(pause / 1000)} s)`);
+        if (pause > 0) {
+          await sleep(pause);
+          continue;
+        }
+        const atHead = ticket ? this.waiting[0] === ticket : this.waiting.length === 0;
+        if (this.active < MAX_PARALLEL && atHead) {
+          if (ticket) this.waiting.shift();
+          this.active++;
+          acquired = true;
+          if (this.active < MAX_PARALLEL) this.waiting[0]?.wake();
+          break;
+        }
+        if (!ticket) {
+          ticket = { wake: () => {}, wait: Promise.resolve() };
+          this.waiting.push(ticket);
+        }
+        ticket.wait = new Promise<void>((resolve) => {
+          ticket!.wake = resolve;
+        });
+        await ticket.wait;
+      }
       return await fn();
+    } catch (err) {
+      if (ticket) {
+        const index = this.waiting.indexOf(ticket);
+        if (index >= 0) {
+          this.waiting.splice(index, 1);
+          if (index === 0) this.waiting[0]?.wake();
+        }
+      }
+      throw err;
     } finally {
-      this.active--;
-      this.waiting.shift()?.();
+      if (acquired) {
+        this.active--;
+        this.waiting[0]?.wake();
+      }
     }
   }
 
@@ -112,9 +153,11 @@ export class ScHttp {
     let serverRetried = false;
     for (let attempt = 0; attempt < MAX_TRIES; attempt++) {
       const pause = this.pausedUntil - Date.now();
+      if (pause > 15_000) throw new ScError("rate_limited", `SoundCloud asks to slow down (retry in ${Math.ceil(pause / 1000)} s)`);
       if (pause > 0) await sleep(pause);
 
-      url.searchParams.set("client_id", await this.clientId.get());
+      const usedClientId = await this.clientId.get();
+      url.searchParams.set("client_id", usedClientId);
       const headers: Record<string, string> = { Accept: "application/json", "User-Agent": chromeUserAgent() };
       if (token) headers.Authorization = `OAuth ${token}`;
       if (body !== undefined) headers["Content-Type"] = "application/json";
@@ -123,14 +166,26 @@ export class ScHttp {
       try {
         // actions carry the session's cookies, so a check passed on soundcloud.com in the app counts (DataDome)
         // 15 s ceiling so a dead socket/proxy can't hold one of the 4 slots for ever
-        res = await scSession().fetch(url.href, {
-          method,
-          headers,
-          body: body === undefined ? undefined : JSON.stringify(body),
-          signal: AbortSignal.timeout(15_000),
-          ...(method === "GET" ? {} : { credentials: "include" as const }),
+        res = await this.slot(async () => {
+          const response = await scSession().fetch(url.href, {
+            method,
+            headers,
+            body: body === undefined ? undefined : JSON.stringify(body),
+            signal: AbortSignal.timeout(15_000),
+            ...(method === "GET" ? {} : { credentials: "include" as const }),
+          });
+          // Publish the shared pause before slot() wakes the next waiter; otherwise one queued request can slip through
+          // between receiving a 429 and processing it below.
+          if (response.status === 429) {
+            const header = Number(response.headers.get("retry-after"));
+            const asked = Number.isFinite(header) && header > 0 ? header * 1000 : 0;
+            const wait = asked ? Math.min(60_000, asked) : Math.min(30_000, 2000 * 2 ** attempt);
+            this.pausedUntil = Math.max(this.pausedUntil, Date.now() + wait);
+          }
+          return response;
         });
       } catch (err) {
+        if (err instanceof ScError) throw err;
         // writes are never repeated: the request may have reached SoundCloud and a retry would do it twice
         if (method !== "GET") {
           log("main", `http: ${method} ${url.pathname} → network error: ${redactSecrets((err as Error).message)}`);
@@ -151,11 +206,11 @@ export class ScHttp {
         const asked = Number.isFinite(header) && header > 0 ? header * 1000 : 0;
         // the backoff branch is capped at 30 s; a server-imposed pause is capped at 60 s and never sat out in a slot
         const wait = asked ? Math.min(60_000, asked) : Math.min(30_000, 2000 * 2 ** attempt);
+        this.pausedUntil = Math.max(this.pausedUntil, Date.now() + wait);
         if (asked && asked > 15_000) {
           log("main", `http: ${method} ${url.pathname} → 429 (Retry-After ${header} s: failing fast instead of sleeping a slot)`);
           throw new ScError("rate_limited", `SoundCloud asks to slow down (retry in ${Math.round(wait / 1000)} s)`);
         }
-        this.pausedUntil = Math.max(this.pausedUntil, Date.now() + wait);
         if (attempt < MAX_TRIES - 1) continue;
         log("main", `http: ${method} ${url.pathname} → ${res.status} (retry budget spent, asked for ${res.headers.get("retry-after") ?? "?"} s)`);
         throw new ScError("rate_limited", `SoundCloud asks to slow down (retry in ${Math.round(wait / 1000)} s)`);
@@ -170,13 +225,25 @@ export class ScHttp {
         // an outdated client_id is rejected the same way as a bad token: look the id up again once first
         if (!clientIdRetried) {
           clientIdRetried = true;
-          if (await this.clientId.recheck()) continue;
+          if (await this.clientId.recheck(usedClientId)) continue;
         }
-        // the site may have given the session a newer token (its check page): that one, once
+        // A parallel request may already have installed the replacement token. Retry with it instead of treating this
+        // late response as a fresh refusal; only ask the session cookie for renewal if no replacement is present.
+        const currentToken = this.token();
+        if (token && currentToken && currentToken !== token) {
+          token = currentToken;
+          continue;
+        }
         if (token && !tokenRenewed && this.renew) {
           tokenRenewed = true;
-          if (await this.renew()) {
-            token = this.token();
+          const renewed = await this.renew();
+          const nextToken = this.token();
+          if (nextToken && nextToken !== token) {
+            token = nextToken;
+            continue;
+          }
+          if (renewed) {
+            token = nextToken;
             continue;
           }
         }

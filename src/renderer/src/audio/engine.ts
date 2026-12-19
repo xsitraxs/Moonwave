@@ -455,6 +455,7 @@ class Deck {
   }
 
   attach(info: StreamInfo, from: number) {
+    const gen = this.gen;
     this.teardown();
     // the person dragged the position while the URL was being fetched: that is where they want to be
     const startAt = this.pendingSeek ?? from;
@@ -491,6 +492,7 @@ class Deck {
       this.starting = true;
       void wakeChain();
       void this.audio.play().catch(() => {
+        if (gen !== this.gen) return;
         this.starting = false;
         if (this === active) events?.paused();
       });
@@ -522,13 +524,21 @@ class Deck {
     // first load had
     this.wantPlay = wasPlaying;
     const gen = this.gen;
+    // Suppress the pause event emitted by teardown() so the store keeps the intended playing state during recovery.
+    this.starting = wasPlaying;
+    // Detach the expired source before the async request. A seek during this wait can now be recorded in pendingSeek
+    // and attach() will honor it instead of restoring the position captured above.
+    this.teardown();
     try {
       const info = await call("data:stream", this.streamId);
       if (info.protocol === "hls") await loadHls();
       if (gen !== this.gen) return;
       this.attach(info, at);
     } catch (err) {
-      if (gen === this.gen && this === active) events?.error(errorCode(err));
+      if (gen === this.gen) {
+        this.starting = false;
+        if (this === active) events?.error(errorCode(err));
+      }
     }
   }
 
@@ -579,6 +589,18 @@ const other = () => (active === decks[0] ? decks[1] : decks[0]);
 
 let fade: { from: Deck; to: Deck; startedAt: number; length: number; timer: number } | null = null;
 let preparing = false;
+
+function cancelPreparing() {
+  if (!preparing) return;
+  preparing = false;
+  other().stop();
+}
+
+/** Invalidate an in-progress crossfade and any stream URL prefetched for the old queue tail. */
+export function cancelUpcomingPrefetch() {
+  cancelPreparing();
+  ahead = null;
+}
 
 function endFade() {
   if (!fade) return;
@@ -690,6 +712,7 @@ export function bindEngine(handlers: EngineEvents) {
 }
 
 export async function load(track: Track, opts: { autoplay: boolean; startAt?: number; streamId?: number }) {
+  cancelPreparing();
   if (!healDeadElements()) {
     endFade();
     preparing = false;
@@ -699,10 +722,11 @@ export async function load(track: Track, opts: { autoplay: boolean; startAt?: nu
   active.applyLevel();
   events?.loading();
   const ok = await active.load(track, opts);
-  if (ok && !opts.autoplay) events?.paused();
+  if (ok && !active.wantPlay) events?.paused();
 }
 
 export function stop() {
+  cancelUpcomingPrefetch();
   endFade();
   decks.forEach((d) => d.stop());
 }
@@ -743,8 +767,11 @@ export function pause() {
   // what the person asked for: a stream still fetching must not start on its own when it arrives (attach reads this)
   for (const d of decks) d.wantPlay = false;
   if (!active.audio.paused) {
-    // the element is audible: its own pause event tells the store
+    // the element is audible: its own pause event tells the store. During attach/recovery that event is deliberately
+    // suppressed by `starting`, so reflect an explicit pause immediately instead of leaving the UI in "playing".
+    const suppressPauseEvent = active.starting;
     active.audio.pause();
+    if (suppressPauseEvent) events?.paused();
   } else if (events?.wanted()) {
     // an element that never started fires no pause event, but the button must still flip to "paused"
     events?.paused();
@@ -753,6 +780,7 @@ export function pause() {
 
 export function seek(seconds: number) {
   if (!Number.isFinite(seconds)) return;
+  cancelUpcomingPrefetch();
   endFade();
   const at = Math.max(0, seconds);
   // still fetching the stream URL (nothing attached yet): setting the empty element's position would be lost when

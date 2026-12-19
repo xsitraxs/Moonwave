@@ -20,8 +20,10 @@ import { onNetTrouble } from "./net-trouble";
 export function proxyRules(url: string): string | null {
   const m = url.trim().match(/^(?:(https?|socks[45]?):\/\/)?(?:[^@/\s]*@)?([\w.-]+|\[[0-9a-f:]+\]):(\d{1,5})\/?$/i);
   if (!m) return null;
+  const port = Number(m[3]);
+  if (!Number.isInteger(port) || port < 1 || port > 65_535) return null;
   const scheme = (m[1] ?? "http").toLowerCase().replace(/^socks$/, "socks5");
-  return `${scheme}://${m[2]}:${m[3]}`;
+  return `${scheme}://${m[2]}:${port}`;
 }
 
 /** Does this build carry Moonwave's own proxy (proxy.local.json at build time)? */
@@ -123,9 +125,15 @@ async function logInToBuiltin() {
 }
 
 let current: Prefs["proxy"] | null = null;
+const proxyAuthAttempts = new Map<string, { count: number; at: number }>();
+
+export function resetProxyAuthAttempts() {
+  proxyAuthAttempts.clear();
+}
 
 export async function applyProxy(p: Prefs["proxy"]) {
   current = p;
+  resetProxyAuthAttempts();
   clearTimeout(timer);
   route = null;
   if (p.mode === "auto" && __SC_PROXY__) {
@@ -242,12 +250,25 @@ export function initProxyAuto() {
   powerMonitor.on("resume", () => void check());
 }
 
+function allowProxyAuthAttempt(host: string, port: number): boolean {
+  const key = `${host.toLowerCase()}:${port}`;
+  const now = Date.now();
+  const previous = proxyAuthAttempts.get(key);
+  if (previous && now - previous.at < 60_000 && previous.count >= 2) return false;
+  proxyAuthAttempts.set(key, { count: previous && now - previous.at < 60_000 ? previous.count + 1 : 1, at: now });
+  if (proxyAuthAttempts.size > 64) {
+    for (const [k, v] of proxyAuthAttempts) if (now - v.at > 60_000) proxyAuthAttempts.delete(k);
+  }
+  return true;
+}
+
 export function initProxyAuth(getUsername: () => string) {
   app.on("login", (event, _webContents, _details, authInfo, callback) => {
     if (!authInfo.isProxy) return;
     // Moonwave's own proxy logs in with the build's credentials
     if (__SC_PROXY__ && (current?.mode === "builtin" || (current?.mode === "auto" && route === "ours")) &&
         matchesProxyChallenge(`${__SC_PROXY__.scheme}://${__SC_PROXY__.host}:${__SC_PROXY__.port}`, authInfo.host, authInfo.port)) {
+      if (!allowProxyAuthAttempt(authInfo.host, authInfo.port)) return;
       event.preventDefault();
       callback(__SC_PROXY__.username, __SC_PROXY__.password);
       return;
@@ -255,7 +276,7 @@ export function initProxyAuth(getUsername: () => string) {
     if (!maySendCustomCredentials(current?.mode, current?.mode === "custom" ? proxyRules(current.url) : null, authInfo.host, authInfo.port)) return;
     const username = getUsername();
     const password = getSecret("proxyPassword");
-    if (!username || password === null) return;
+    if (!username || password === null || !allowProxyAuthAttempt(authInfo.host, authInfo.port)) return;
     event.preventDefault();
     callback(username, password);
   });

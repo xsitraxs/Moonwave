@@ -3,9 +3,9 @@ import type { Page, Playlist, PlaylistRelation, QueueSource, Resolved, StreamInf
 import { apiChanged, ScError } from "./errors";
 import type { ScHttp } from "./http";
 import { collection, mapPlaylist, mapTrack, mapTrackDetails, mapUser, type RawCollection, type RawPlaylist, type RawTrack, type RawTranscoding, type RawUser } from "./mappers";
-import { scSession } from "./session";
+import { chromeUserAgent, scSession } from "./session";
 import { prefs } from "../store";
-import { pickTranscoding } from "./stream";
+import { rankTranscodings } from "./stream";
 import { cachedAlternatives, rememberAlternatives } from "./alternatives";
 import { byArtist, consensusMatches, extraWords, onGrid, rankBySound, rankCandidates, searchQueries, shortlist, waveSimilarity, type Candidate, type Heard, type MatchInput } from "./match";
 
@@ -429,7 +429,16 @@ export class WebSessionProvider implements MusicProvider {
 
   /** A user's own playlists and albums, then the ones they liked. Pages without any playlist are skipped. */
   async getUserPlaylists(userId: number, cursor?: string | null): Promise<Page<Playlist>> {
-    let state: TwoPhaseCursor = cursor ? (JSON.parse(cursor) as TwoPhaseCursor) : { phase: "own", href: null };
+    let state: TwoPhaseCursor = { phase: "own", href: null };
+    if (cursor) {
+      try {
+        const parsed = JSON.parse(cursor) as Partial<TwoPhaseCursor>;
+        if ((parsed.phase !== "own" && parsed.phase !== "liked") || !(parsed.href === null || typeof parsed.href === "string")) throw new Error("invalid cursor shape");
+        state = { phase: parsed.phase, href: parsed.href };
+      } catch {
+        throw new ScError("not_found", "invalid playlist cursor");
+      }
+    }
     for (let hops = 0; hops < 6; hops++) {
       if (state.phase === "own") {
         const res = await this.http.json<RawCollection<RawPlaylist>>(state.href ?? `/users/${userId}/playlists`, state.href ? {} : { limit: PAGE, linked_partitioning: 1 }, { ttl: LIST_TTL });
@@ -498,23 +507,35 @@ export class WebSessionProvider implements MusicProvider {
   /** A signed, short-lived stream URL. Asked for right before playing; on a refusal the track is re-read once. */
   async getStreamUrl(trackId: number): Promise<StreamInfo> {
     let meta = this.streamMeta.get(trackId) ?? (await this.freshMeta(trackId));
-    for (let attempt = 0; ; attempt++) {
-      const t = pickTranscoding(meta.transcodings, prefs().streamQuality);
-      if (!t) throw new ScError("unavailable", "no stream this player can decode (DRM)");
-      try {
-        const res = await this.http.json<{ url?: string }>(t.url, { track_authorization: meta.auth });
-        if (typeof res?.url !== "string") apiChanged("stream without url");
-        // a 30 s preview is served from its own host even when the track's list entry promised the full stream
-        const preview = /preview/i.test(hostOf(res.url));
-        return { url: res.url, protocol: t.format?.protocol === "hls" ? "hls" : "progressive", mime: t.format?.mime_type ?? "", snipped: !!t.snipped || preview };
-      } catch (err) {
-        // track_authorization expires; a fresh copy of the track carries a new one
-        if (attempt === 0 && err instanceof ScError && ["unauthorized", "unavailable", "not_found"].includes(err.code)) {
-          meta = await this.freshMeta(trackId);
-          continue;
+    let refreshed = false;
+    for (;;) {
+      const options = rankTranscodings(meta.transcodings, prefs().streamQuality);
+      if (!options.length) throw new ScError("unavailable", "no stream this player can decode (DRM)");
+      let lastError: unknown;
+      let retryWithFreshMeta = false;
+      for (const t of options) {
+        try {
+          const res = await this.http.json<{ url?: string }>(t.url, { track_authorization: meta.auth });
+          if (typeof res?.url !== "string") apiChanged("stream without url");
+          // a 30 s preview is served from its own host even when the track's list entry promised the full stream
+          const preview = /preview/i.test(hostOf(res.url));
+          return { url: res.url, protocol: t.format?.protocol === "hls" ? "hls" : "progressive", mime: t.format?.mime_type ?? "", snipped: !!t.snipped || preview };
+        } catch (err) {
+          lastError = err;
+          // Expired track authorization is shared by all transcodings: refresh metadata once, then restart ranking.
+          if (!refreshed && err instanceof ScError && ["unauthorized", "unavailable", "not_found"].includes(err.code)) {
+            refreshed = true;
+            retryWithFreshMeta = true;
+            break;
+          }
+          // A transcoding endpoint can fail independently; try the next compatible format before giving up.
         }
-        throw err;
       }
+      if (retryWithFreshMeta) {
+        meta = await this.freshMeta(trackId);
+        continue;
+      }
+      throw lastError ?? new ScError("unavailable", "no working stream transcoding");
     }
   }
 
@@ -533,7 +554,7 @@ export class WebSessionProvider implements MusicProvider {
     for (const candidate of candidates) {
       if (!candidate.endsWith(".json")) continue;
       try {
-        const res = await scSession().fetch(candidate);
+        const res = await scSession().fetch(candidate, { headers: { "User-Agent": chromeUserAgent() }, signal: AbortSignal.timeout(10_000) });
         if (!res.ok) continue;
         const data = (await res.json()) as { height?: number; samples?: number[] };
         if (!Array.isArray(data.samples) || !data.samples.length) continue;

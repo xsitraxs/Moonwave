@@ -7,7 +7,7 @@ import { homedir, release } from "node:os";
 import { dirname, join } from "node:path";
 import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, type IpcMainInvokeEvent } from "electron";
 import { ISSUES_URL, RENDERER_DEFAULTS, type AuthStatus, type InvokeChannel, type InvokeMap, type PlayerCommand, type PlayerInfo, type RendererState, type Result } from "@shared/ipc";
-import { audioUtilityRole } from "@shared/audioHealth";
+import { audioUtilityRole, type AudioHealth } from "@shared/audioHealth";
 import { mergeDisabledFeatures, nextAudioCrashFallback, nextGpuSandboxOffOnCrash, shouldDisableAudioSandbox, shouldDisableGpuSandbox, shouldRunAudioInProcess } from "@shared/windowsSandbox";
 import type { MusicProvider, SearchKind } from "@shared/provider";
 import type { RoomOp, SocialTrack } from "@shared/social";
@@ -42,7 +42,7 @@ import { loadReport, watchLoad } from "./system/diagnostics";
 import { audioReport, noteAudioHealth, noteChildProcessGone } from "./system/audio";
 import { netCheck } from "./system/netcheck";
 import { lockPermissions } from "./system/permissions";
-import { applyProxy, hasBuiltinProxy, initProxyAuth, initProxyAuto, proxyRoute } from "./system/proxy";
+import { applyProxy, hasBuiltinProxy, initProxyAuth, initProxyAuto, proxyRoute, resetProxyAuthAttempts } from "./system/proxy";
 import { setDiscordEnabled, setDiscordStatus, updateDiscord } from "./system/discord";
 import { notifyTrack } from "./system/notify";
 import { createTray, showWindow, updateTray } from "./system/tray";
@@ -679,11 +679,17 @@ function registerIpc() {
 
   handle("store:get", () => rendererState());
   handle("store:set", (_e, patch) => {
-    if (typeof patch !== "object" || patch === null) bad("patch");
+    if (!isRecord(patch)) bad("patch");
     const known = Object.keys(RENDERER_DEFAULTS);
     const before = prefs();
-    patchRenderer(Object.fromEntries(Object.entries(patch).filter(([k]) => known.includes(k))) as Partial<RendererState>);
-    if ("prefs" in patch) applySystemPrefs(before);
+    const clean: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([k]) => known.includes(k)));
+    if ("prefs" in clean) {
+      const safePrefs = sanitizePrefsValue(RENDERER_DEFAULTS.prefs, clean.prefs, "prefs");
+      if (safePrefs === undefined) delete clean.prefs;
+      else clean.prefs = safePrefs;
+    }
+    patchRenderer(clean as Partial<RendererState>);
+    if ("prefs" in clean) applySystemPrefs(before);
     // the tray menu and the taskbar buttons speak the new language at once
     if (prefs().language !== before.language) {
       updateTray(playerInfo);
@@ -692,6 +698,7 @@ function registerIpc() {
   });
 
   handle("player:state", (_e, info) => {
+    if (!validPlayerInfo(info)) return;
     playerInfo = info;
     const inFront = !!main?.isVisible() && !!main?.isFocused();
     updateTray(info);
@@ -717,7 +724,10 @@ function registerIpc() {
     await shell.openPath(logsDir());
   });
   handle("diag:netcheck", () => netCheck());
-  handle("audio:health", (_e, health) => noteAudioHealth(health, memorySaver));
+  handle("audio:health", (_e, health) => {
+    if (!isRecord(health)) return;
+    noteAudioHealth(health as unknown as AudioHealth, memorySaver);
+  });
   /**
    * "Report a problem": what the app knows that helps (version, Windows, a few settings, the computer and the app's
    * load over the last minutes, the end of the log) in a file the person saves and attaches; then the page to write on
@@ -756,6 +766,7 @@ function registerIpc() {
   handle("proxy:setPassword", (_e, password) => {
     const p = str(password, "password");
     setSecret("proxyPassword", p ? p : null);
+    resetProxyAuthAttempts();
     return !!p;
   });
   handle("proxy:hasPassword", () => getSecret("proxyPassword") !== null);
@@ -781,6 +792,66 @@ function registerIpc() {
     if (target.protocol === "https:") void shell.openExternal(target.href);
   });
 
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Keep only fields whose structure and primitive types match the settings schema. */
+function sanitizePrefsValue(template: unknown, value: unknown, key = ""): unknown | undefined {
+  const enums: Record<string, string[]> = {
+    mode: ["auto", "system", "direct", "custom", "builtin"], streamQuality: ["high", "low"],
+    discordStatus: ["app", "artist", "track"], popupCorner: ["bottom-right", "top-right", "bottom-left", "top-left"],
+    language: ["auto", "en", "ru"], design: ["studio", "og"], bg: ["liquid", "cover", "file", "none"],
+    bgFileType: ["", "image", "video"], place: ["cover", "bottom", "both", "off"],
+    style: ["bars", "lines", "dots"], color: ["accent", "white"],
+  };
+  if (Array.isArray(template)) {
+    if (!Array.isArray(value) || value.length > 20_000) return undefined;
+    if (key === "blockedArtists") {
+      if (value.length > 2_000 || !value.every((v) => isRecord(v) && Number.isSafeInteger(v.id) && (v.id as number) > 0 && typeof v.username === "string" && v.username.length <= 100)) return undefined;
+      return value.map((v) => ({ id: (v as Record<string, unknown>).id, username: (v as Record<string, unknown>).username }));
+    }
+    if (key === "gains") return value.length === 10 && value.every((v) => typeof v === "number" && Number.isFinite(v) && v >= -12 && v <= 12) ? [...value] : undefined;
+    if (key === "noSubstitute") return value.length <= 20_000 && value.every((v) => Number.isSafeInteger(v) && (v as number) > 0) ? [...value] : undefined;
+    const strings = key === "hiddenKeywords" || key === "searchHistory";
+    if (!value.every((v) => strings ? typeof v === "string" && v.length <= 300 : typeof v === "number" && Number.isFinite(v))) return undefined;
+    return [...value];
+  }
+  if (isRecord(template)) {
+    if (!isRecord(value)) return undefined;
+    const out: Record<string, unknown> = {};
+    for (const [name, expected] of Object.entries(template)) {
+      if (!(name in value)) continue;
+      const clean = sanitizePrefsValue(expected, value[name], name);
+      if (clean !== undefined) out[name] = clean;
+    }
+    return out;
+  }
+  if (typeof template === "boolean") return typeof value === "boolean" ? value : undefined;
+  if (typeof template === "number") {
+    if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
+    const bounds: Record<string, [number, number]> = { crossfade: [0, 12], substituteTolerance: [0, 20], height: [20, 800], bgBlur: [0, 80], bgDim: [0, 100], bgReact: [0, 100], panelOpacity: [0, 100], panelBlur: [0, 80] };
+    const [min, max] = bounds[key] ?? [-1_000_000, 1_000_000];
+    return value >= min && value <= max ? value : undefined;
+  }
+  if (typeof template === "string") {
+    if (typeof value !== "string" || value.length > (key === "css" ? 10_000 : ["playPause", "next", "previous", "showWindow"].includes(key) ? 64 : 2_000)) return undefined;
+    const allowed = enums[key];
+    if (allowed) return allowed.includes(value) ? value : undefined;
+    return value;
+  }
+  return undefined;
+}
+
+function validPlayerInfo(value: unknown): value is PlayerInfo {
+  if (!isRecord(value) || typeof value.playing !== "boolean") return false;
+  if (value.startedAt !== undefined && (typeof value.startedAt !== "number" || !Number.isFinite(value.startedAt) || value.startedAt < 0)) return false;
+  if (value.durationMs !== undefined && (typeof value.durationMs !== "number" || !Number.isFinite(value.durationMs) || value.durationMs < 0 || value.durationMs > 86_400_000)) return false;
+  if (value.track === null) return true;
+  const t = value.track;
+  return isRecord(t) && Number.isSafeInteger(t.id) && typeof t.title === "string" && t.title.length <= 500 && typeof t.artist === "string" && t.artist.length <= 500 && (t.artworkUrl === null || (typeof t.artworkUrl === "string" && t.artworkUrl.length <= 4_000)) && (t.permalinkUrl === undefined || (typeof t.permalinkUrl === "string" && t.permalinkUrl.length <= 4_000));
 }
 
 /** Settings changed: apply what main is responsible for (autostart, global shortcuts). */
@@ -811,7 +882,16 @@ function allowAudioCors() {
 // ---- lifecycle ------------------------------------------------------------------------------------------------------
 
 /** The browser sign-in's link (moonwave://signin?token=…&state=…) arrives as a second instance's arguments. */
-async function signInFromBrowser(argv: string[]) {
+let browserSignInRun: Promise<void> | null = null;
+function signInFromBrowser(argv: string[]): Promise<void> {
+  if (browserSignInRun) return browserSignInRun;
+  browserSignInRun = processBrowserSignIn(argv).finally(() => {
+    browserSignInRun = null;
+  });
+  return browserSignInRun;
+}
+
+async function processBrowserSignIn(argv: string[]) {
   const link = signInLinkFromArgs(argv);
   if (!link) return;
   // quietly only when this run is waiting for a link AND the link carries the state its helper page was given. Any
@@ -832,16 +912,24 @@ async function signInFromBrowser(argv: string[]) {
       return;
     }
   }
+  const previousToken = auth.token();
   auth.useToken(link.token);
   provider.reset();
-  const status = await authStatus();
-  // a refused token is forgotten by authStatus: the app stays signed out and keeps waiting for another try
-  if (status.mode === "session") {
-    // the link stays registered: next time the bookmark alone signs in (after the question above)
+  let status: AuthStatus = await authStatus();
+  const verified = status.mode === "session" && status.user !== null;
+  // authStatus can return a session with user:null on network failure; that is not proof that the browser token is
+  // valid. Restore the previous credential rather than persisting an unverified token while offline.
+  if (!verified) {
+    if (previousToken) auth.useToken(previousToken);
+    else auth.forget();
+    provider.reset();
+    status = previousToken ? await authStatus() : { mode: "public", user: null };
+  }
+  if (verified) {
     finishBrowserSignIn();
     log("main", "login: signed in through the browser");
   } else {
-    log("main", "login: browser token refused");
+    log("main", "login: browser token refused or could not be verified");
     send(main, "auth:browserRefused", null);
   }
   send(main, "auth:changed", status);
