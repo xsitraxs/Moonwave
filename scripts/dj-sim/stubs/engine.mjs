@@ -2,6 +2,7 @@
 // exist and to answer sanely. The two decks, HLS and the Web Audio graph are not here — player-sim/next door runs the
 // real engine against a fake <audio>, for the tests that are about playback.
 export const bindEngine = () => {};
+export const cancelUpcomingPrefetch = () => {};
 export const load = async () => {};
 export const play = () => {};
 export const pause = () => {};
