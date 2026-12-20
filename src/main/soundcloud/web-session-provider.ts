@@ -6,6 +6,7 @@ import { collection, mapPlaylist, mapTrack, mapTrackDetails, mapUser, type RawCo
 import { chromeUserAgent, scSession } from "./session";
 import { prefs } from "../store";
 import { rankTranscodings } from "./stream";
+import { authorizationStale, failureIsShared } from "./stream-policy";
 import { cachedAlternatives, rememberAlternatives } from "./alternatives";
 import { byArtist, consensusMatches, extraWords, onGrid, rankBySound, rankCandidates, searchQueries, shortlist, waveSimilarity, type Candidate, type Heard, type MatchInput } from "./match";
 
@@ -521,10 +522,11 @@ export class WebSessionProvider implements MusicProvider {
           const preview = /preview/i.test(hostOf(res.url));
           return { url: res.url, protocol: t.format?.protocol === "hls" ? "hls" : "progressive", mime: t.format?.mime_type ?? "", snipped: !!t.snipped || preview };
         } catch (err) {
-          if (err instanceof ScError && ["offline", "rate_limited", "verify"].includes(err.code)) throw err;
+          // The connection, the rate limit or the bot protection: the next transcoding meets the same wall
+          if (err instanceof ScError && failureIsShared(err.code)) throw err;
           lastError = err;
           // Expired track authorization is shared by all transcodings: refresh metadata once, then restart ranking.
-          if (!refreshed && err instanceof ScError && ["unauthorized", "unavailable", "not_found"].includes(err.code)) {
+          if (!refreshed && err instanceof ScError && authorizationStale(err.code)) {
             refreshed = true;
             retryWithFreshMeta = true;
             break;

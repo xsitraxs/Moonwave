@@ -9,6 +9,7 @@ import { app, BrowserWindow, clipboard, dialog, ipcMain, Menu, session, shell, t
 import { ISSUES_URL, RENDERER_DEFAULTS, type AuthStatus, type InvokeChannel, type InvokeMap, type PlayerCommand, type PlayerInfo, type RendererState, type Result } from "@shared/ipc";
 import { audioUtilityRole, type AudioHealth } from "@shared/audioHealth";
 import { mergeDisabledFeatures, nextAudioCrashFallback, nextGpuSandboxOffOnCrash, shouldDisableAudioSandbox, shouldDisableGpuSandbox, shouldRunAudioInProcess } from "@shared/windowsSandbox";
+import { isRecord, mergePrefs, sanitizePrefsValue } from "@shared/prefs";
 import type { MusicProvider, SearchKind } from "@shared/provider";
 import type { RoomOp, SocialTrack } from "@shared/social";
 import type { ImportItem, QueueSource, SyncRequest, Track, LyricsSuggestionState } from "@shared/types";
@@ -20,6 +21,7 @@ import { addLocal, copiesOf, copyLocal, createLocal, deleteLocal, exportLocal, i
 import { communityLyrics, flushLyrics, forgetLyrics, lyricsFor, ownText, pickLyrics, undoLyricsPick, searchLyrics, setCommunityLyrics, setOwnLyrics } from "./lyrics";
 import { deleteModel, downloadModel, flushLyricsSync, onSyncStatus, syncedBefore, syncStatus, syncWords } from "./lyrics-sync";
 import { auth, authStatus, chromeUserAgent, provider, ScError, scSession, finishBrowserSignIn, friendFromArgs, matchesBrowserState, registerLinks, signInLinkFromArgs, startBrowserSignIn, stopBrowserSignIn, toErrorInfo, waitingForBrowser } from "./soundcloud";
+import { signInOutcome } from "./soundcloud/browser-signin-check";
 import { relaunchOptions } from "./soundcloud/browser-signin-url";
 import { flushAlternatives } from "./soundcloud/alternatives";
 import { m } from "./i18n";
@@ -58,6 +60,10 @@ app.on("web-contents-created", (_event, contents) => {
 
 let main: BrowserWindow | null = null;
 let quitting = false;
+/** an install is under way: the installer must be handed the update once, not once per click */
+let installing = false;
+/** how long an install that returned successfully is given to actually quit before the app stops acting as if it will */
+const INSTALL_QUIT_GRACE_MS = 15_000;
 /** the last playback state the page reported (tray, taskbar buttons, popup preview) */
 let playerInfo: PlayerInfo = { track: null, playing: false };
 const command = (c: PlayerCommand) => send(main, "player:command", c);
@@ -778,13 +784,27 @@ function registerIpc() {
   handle("update:check", () => updater.check());
   handle("update:download", () => updater.download());
   handle("update:install", async () => {
-    if (updater.updateStatus().state !== "ready") return;
+    // one install at a time, and only the update that is on disk: a second click must not hand the installer over twice
+    if (installing || updater.updateStatus().state !== "ready") return;
+    installing = true;
     quitting = true;
     // installing quits the app: a sign-in still waiting would leave its helper page pointing at a spent state. Ending
     // it is what before-quit does too; stopBrowserSignIn() does nothing when nobody is waiting.
     if (waitingForBrowser()) stopBrowserSignIn();
-    const installed = await updater.install();
-    if (!installed || updater.updateStatus().state !== "ready") quitting = false;
+    const installed = await updater.install().catch(() => false);
+    if (!installed || updater.updateStatus().state !== "ready") {
+      // nothing is going to quit, so the window's close button must go back to the tray
+      installing = false;
+      quitting = false;
+      return;
+    }
+    // quitAndInstall hands the installer over and returns before the app is gone. If it never quits (the installer
+    // could not be started, the quit was interrupted) the flag must not keep the close button quitting the app for the
+    // rest of the run; a real quit fires before-quit, which sets it again anyway.
+    setTimeout(() => {
+      quitting = false;
+      installing = false;
+    }, INSTALL_QUIT_GRACE_MS).unref();
   });
 
   handle("clipboard:write", (_e, text) => clipboard.writeText(str(text, "text")));
@@ -794,66 +814,6 @@ function registerIpc() {
     if (target.protocol === "https:") void shell.openExternal(target.href);
   });
 
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-/** Merge a validated partial prefs patch without resetting omitted nested settings. */
-function mergePrefs(before: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
-  const merged: Record<string, unknown> = { ...before };
-  for (const [key, value] of Object.entries(patch)) {
-    merged[key] = isRecord(value) && isRecord(before[key]) ? mergePrefs(before[key] as Record<string, unknown>, value) : value;
-  }
-  return merged;
-}
-
-/** Keep only fields whose structure and primitive types match the settings schema. */
-function sanitizePrefsValue(template: unknown, value: unknown, key = ""): unknown | undefined {
-  const enums: Record<string, string[]> = {
-    mode: ["auto", "system", "direct", "custom", "builtin"], streamQuality: ["high", "low"],
-    discordStatus: ["app", "artist", "track"], popupCorner: ["bottom-right", "top-right", "bottom-left", "top-left"],
-    language: ["auto", "en", "ru"], design: ["studio", "og"], bg: ["liquid", "cover", "file", "none"],
-    bgFileType: ["", "image", "video"], place: ["cover", "bottom", "both", "off"],
-    style: ["bars", "lines", "dots"], color: ["accent", "white"],
-  };
-  if (Array.isArray(template)) {
-    if (!Array.isArray(value) || value.length > 20_000) return undefined;
-    if (key === "blockedArtists") {
-      if (value.length > 2_000 || !value.every((v) => isRecord(v) && Number.isSafeInteger(v.id) && (v.id as number) > 0 && typeof v.username === "string" && v.username.length <= 100)) return undefined;
-      return value.map((v) => ({ id: (v as Record<string, unknown>).id, username: (v as Record<string, unknown>).username }));
-    }
-    if (key === "gains") return value.length === 10 && value.every((v) => typeof v === "number" && Number.isFinite(v) && v >= -12 && v <= 12) ? [...value] : undefined;
-    if (key === "noSubstitute") return value.length <= 20_000 && value.every((v) => Number.isSafeInteger(v) && (v as number) > 0) ? [...value] : undefined;
-    const strings = key === "hiddenKeywords" || key === "searchHistory";
-    if (!value.every((v) => strings ? typeof v === "string" && v.length <= 300 : typeof v === "number" && Number.isFinite(v))) return undefined;
-    return [...value];
-  }
-  if (isRecord(template)) {
-    if (!isRecord(value)) return undefined;
-    const out: Record<string, unknown> = {};
-    for (const [name, expected] of Object.entries(template)) {
-      if (!(name in value)) continue;
-      const clean = sanitizePrefsValue(expected, value[name], name);
-      if (clean !== undefined) out[name] = clean;
-    }
-    return out;
-  }
-  if (typeof template === "boolean") return typeof value === "boolean" ? value : undefined;
-  if (typeof template === "number") {
-    if (typeof value !== "number" || !Number.isFinite(value)) return undefined;
-    const bounds: Record<string, [number, number]> = { crossfade: [0, 12], substituteTolerance: [0, 20], height: [20, 800], bgBlur: [0, 80], bgDim: [0, 100], bgReact: [0, 100], panelOpacity: [0, 100], panelBlur: [0, 80] };
-    const [min, max] = bounds[key] ?? [-1_000_000, 1_000_000];
-    return value >= min && value <= max ? value : undefined;
-  }
-  if (typeof template === "string") {
-    if (typeof value !== "string" || value.length > (key === "css" ? 10_000 : ["playPause", "next", "previous", "showWindow"].includes(key) ? 64 : 2_000)) return undefined;
-    const allowed = enums[key];
-    if (allowed) return allowed.includes(value) ? value : undefined;
-    return value;
-  }
-  return undefined;
 }
 
 function validPlayerInfo(value: unknown): value is PlayerInfo {
@@ -924,24 +884,24 @@ async function processBrowserSignIn(argv: string[]) {
     }
   }
   const previousToken = auth.token();
+  const adoptionsBefore = auth.tokenAdoptions();
   auth.useToken(link.token);
   provider.reset();
   let status: AuthStatus = await authStatus();
-  const verified = status.mode === "session" && status.user !== null && auth.token() === link.token;
-  // authStatus can return a session with user:null on network failure; that is not proof that the browser token is
-  // valid. Restore the previous credential rather than persisting an unverified token while offline.
-  if (!verified) {
+  // Whether the link's token is the one that answered, the site's own is, or neither (see browser-signin-check.ts).
+  const outcome = signInOutcome({ status, token: auth.token(), linkToken: link.token, adoptions: auth.tokenAdoptions() - adoptionsBefore });
+  if (outcome === "refused") {
+    // authStatus can return a session with user:null on network failure; that is not proof that the browser token is
+    // valid. Restore the previous credential rather than persisting an unverified token while offline.
     if (previousToken) auth.useToken(previousToken);
     else auth.forget();
     provider.reset();
     status = previousToken ? await authStatus() : { mode: "public", user: null };
-  }
-  if (verified) {
-    finishBrowserSignIn();
-    log("main", "login: signed in through the browser");
-  } else {
     log("main", "login: browser token refused or could not be verified");
     send(main, "auth:browserRefused", null);
+  } else {
+    finishBrowserSignIn();
+    log("main", outcome === "verified" ? "login: signed in through the browser" : "login: the link's token was refused — the session's own token answered, kept");
   }
   send(main, "auth:changed", status);
 }
