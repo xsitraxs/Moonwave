@@ -29,6 +29,13 @@ export class SessionAuth {
 
   private checkWindow: BrowserWindow | null = null;
   private checkOpening = false;
+  /** how many times the site's cookie replaced our copy (adoptCookieToken) */
+  private adoptions = 0;
+  /** For a caller that installed a token of its own: did the session answer with it, or with one the site put there
+   * meanwhile? Read before and after a check — only the first is that caller's sign-in (see processBrowserSignIn). */
+  tokenAdoptions(): number {
+    return this.adoptions;
+  }
 
   /**
    * SoundCloud's bot protection (DataDome) stopped an action: the page (a track's) opens on soundcloud.com in a window
@@ -118,6 +125,7 @@ export class SessionAuth {
     const value = cookie?.value ?? "";
     if (!value || value === this.token()) return false;
     setSecret("sessionToken", value);
+    this.adoptions++;
     log("main", "login: the site gave the session a new token — taken");
     return true;
   }

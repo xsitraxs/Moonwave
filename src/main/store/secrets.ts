@@ -186,9 +186,18 @@ export function setSecret(key: Key, value: string | null) {
   if (GUARDED.has(key) && typeof was === "string" && was && open(was) !== value) keepOld(all, key, was);
   if (value === null) delete all[key];
   else all[key] = safeStorage.encryptString(value).toString("base64");
-  save(all);
-  if (value === null) memory.delete(key);
-  else memory.set(key, value);
+  try {
+    save(all);
+  } catch (err) {
+    // The file keeps what it had (no space, a read-only profile, the file locked by another program), but the value is
+    // not lost: it lives for this run exactly as it would on a desktop without secure storage, instead of a sign-in that
+    // silently does nothing. The caller still hears about the failure.
+    log("main", `secrets: ${key} could not be written (${(err as Error).message}) — kept for this run only`);
+    throw err;
+  } finally {
+    if (value === null) memory.delete(key);
+    else memory.set(key, value);
+  }
 }
 
 /**
@@ -204,6 +213,13 @@ export function forgetSecret(key: Key) {
     return;
   }
   const all = load();
-  if (forgetAll(all, key)) save(all);
-  memory.delete(key);
+  try {
+    if (forgetAll(all, key)) save(all);
+  } catch (err) {
+    // The file could not be rewritten, but the run must not keep answering with a value the person signed out of.
+    log("main", `secrets: ${key} could not be removed from the file (${(err as Error).message}) — gone for this run`);
+    throw err;
+  } finally {
+    memory.delete(key);
+  }
 }

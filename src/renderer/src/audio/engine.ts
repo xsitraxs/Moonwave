@@ -778,10 +778,13 @@ export function pause() {
   // what the person asked for: a stream still fetching must not start on its own when it arrives (attach reads this)
   for (const d of decks) d.wantPlay = false;
   if (!active.audio.paused) {
-    // the element is audible: its own pause event tells the store. During attach/recovery that event is deliberately
-    // suppressed by `starting`, so reflect an explicit pause immediately instead of leaving the UI in "playing".
+    // The element's own pause event tells the store, except during attach/recovery, where `starting` takes it for the
+    // noise a source switch makes: a pause pressed then is reported here instead.
     const suppressPauseEvent = active.starting;
     active.audio.pause();
+    // `starting` must not outlive the pause — attach() and the failure paths read it, and the element is not starting
+    // any more. Chromium queues the pause event, so it arrives after this and reports the same pause a second time;
+    // the store's handler leaves a repeat alone (it only saves progress while the status is still "playing").
     active.starting = false;
     if (suppressPauseEvent) events?.paused();
   } else {
