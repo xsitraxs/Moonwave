@@ -181,6 +181,7 @@ export function fallAsleep() {
 let stopAtEnd = false;
 let onStopAtEnd: (() => void) | null = null;
 export function stopAfterTrack(on: boolean, done?: () => void) {
+  if (on) engine.cancelUpcomingPrefetch();
   stopAtEnd = on;
   onStopAtEnd = on ? (done ?? null) : null;
 }
@@ -192,6 +193,7 @@ export function stopAfterTrack(on: boolean, done?: () => void) {
  */
 let holds = 0;
 export function holdTrack(): () => void {
+  engine.cancelUpcomingPrefetch();
   holds++;
   let released = false;
   return () => {
@@ -720,6 +722,7 @@ export const player = {
   },
   cycleRepeat() {
     if (remote) return;
+    engine.cancelUpcomingPrefetch();
     const order: RepeatMode[] = ["off", "all", "one"];
     set({ repeat: order[(order.indexOf(get().repeat) + 1) % order.length] });
   },

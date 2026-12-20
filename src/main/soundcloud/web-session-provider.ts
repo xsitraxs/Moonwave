@@ -506,8 +506,8 @@ export class WebSessionProvider implements MusicProvider {
 
   /** A signed, short-lived stream URL. Asked for right before playing; on a refusal the track is re-read once. */
   async getStreamUrl(trackId: number): Promise<StreamInfo> {
+    let refreshed = !this.streamMeta.has(trackId);
     let meta = this.streamMeta.get(trackId) ?? (await this.freshMeta(trackId));
-    let refreshed = false;
     for (;;) {
       const options = rankTranscodings(meta.transcodings, prefs().streamQuality);
       if (!options.length) throw new ScError("unavailable", "no stream this player can decode (DRM)");
@@ -521,6 +521,7 @@ export class WebSessionProvider implements MusicProvider {
           const preview = /preview/i.test(hostOf(res.url));
           return { url: res.url, protocol: t.format?.protocol === "hls" ? "hls" : "progressive", mime: t.format?.mime_type ?? "", snipped: !!t.snipped || preview };
         } catch (err) {
+          if (err instanceof ScError && ["offline", "rate_limited", "verify"].includes(err.code)) throw err;
           lastError = err;
           // Expired track authorization is shared by all transcodings: refresh metadata once, then restart ranking.
           if (!refreshed && err instanceof ScError && ["unauthorized", "unavailable", "not_found"].includes(err.code)) {

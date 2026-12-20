@@ -523,7 +523,7 @@ class Deck {
     // way clears this (engine.pause), and a value written back afterwards would undo that pause — the same race the
     // first load had
     this.wantPlay = wasPlaying;
-    const gen = this.gen;
+    const gen = ++this.gen;
     // Suppress the pause event emitted by teardown() so the store keeps the intended playing state during recovery.
     this.starting = wasPlaying;
     // Detach the expired source before the async request. A seek during this wait can now be recorded in pendingSeek
@@ -573,6 +573,8 @@ class Deck {
     this.gen++;
     this.track = null;
     this.pendingSeek = null;
+    this.starting = false;
+    this.wantPlay = false;
     this.audio.pause();
     this.teardown();
   }
@@ -589,8 +591,10 @@ const other = () => (active === decks[0] ? decks[1] : decks[0]);
 
 let fade: { from: Deck; to: Deck; startedAt: number; length: number; timer: number } | null = null;
 let preparing = false;
+let prepareGen = 0;
 
 function cancelPreparing() {
+  prepareGen++;
   if (!preparing) return;
   preparing = false;
   other().stop();
@@ -620,12 +624,14 @@ function maybeCrossfade() {
   const next = events?.peekNext();
   if (!next) return;
   preparing = true;
+  const myPrepareGen = ++prepareGen;
   const from = active;
   const to = other();
   if (inLimbo.has(to.audio)) to.replaceElement();
   to.level = 0;
   to.applyLevel();
   void to.load(next.track, { autoplay: true, streamId: next.streamId }).then((ok) => {
+    if (myPrepareGen !== prepareGen) return;
     preparing = false;
     if (!ok || from !== active || from.audio.paused) {
       if (to !== active) to.stop();
@@ -633,6 +639,11 @@ function maybeCrossfade() {
     }
     // measured now, not when the load began: fetching the next stream takes a second or two, and a fade planned on the
     // old figure outlasted the outgoing track, which then stopped mid-fade with the new one still half as loud
+    const currentNext = events?.peekNext();
+    if (!currentNext || currentNext.streamId !== next.streamId) {
+      if (to !== active) to.stop();
+      return;
+    }
     const length = fadeLength(from.audio.duration - from.audio.currentTime, crossfade);
     // the next track is now the current one; the old deck fades out underneath
     active = to;
@@ -771,10 +782,14 @@ export function pause() {
     // suppressed by `starting`, so reflect an explicit pause immediately instead of leaving the UI in "playing".
     const suppressPauseEvent = active.starting;
     active.audio.pause();
+    active.starting = false;
     if (suppressPauseEvent) events?.paused();
-  } else if (events?.wanted()) {
-    // an element that never started fires no pause event, but the button must still flip to "paused"
-    events?.paused();
+  } else {
+    active.starting = false;
+    if (events?.wanted()) {
+      // an element that never started fires no pause event, but the button must still flip to "paused"
+      events?.paused();
+    }
   }
 }
 

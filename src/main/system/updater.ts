@@ -79,12 +79,15 @@ export async function download() {
   }
 }
 
-export async function install() {
-  if (status.state !== "ready") return;
+export async function install(): Promise<boolean> {
+  if (status.state !== "ready") return false;
   try {
     await ready;
+    if (status.state !== "ready") return false;
     await (await auto()).quitAndInstall(false, true);
+    return true;
   } catch (err) {
     failed(err);
+    return false;
   }
 }

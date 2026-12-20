@@ -49,13 +49,16 @@ export class ScHttp {
 
   /** Everything goes: a new session, or a list that must be read from SoundCloud again whatever it says. */
   clearCache() {
+    this.listEpoch++;
     this.cache.clear();
+    this.inflight.clear();
   }
 
   /** A write (♥, follow, playlist edit) changed lists and profiles: keep the track metadata, drop the rest (cache-policy.ts). */
   clearListCache() {
     this.listEpoch++;
     this.cache.retain(survivesListWrite);
+    for (const key of this.inflight.keys()) if (!survivesListWrite(key)) this.inflight.delete(key);
   }
 
   /** `pathOrUrl` is an api-v2 path or a full api-v2 URL (next_href, transcoding URLs); nothing else is fetched. */
@@ -90,7 +93,9 @@ export class ScHttp {
     });
     if (method === "GET") {
       this.inflight.set(key, run);
-      void run.catch(() => undefined).finally(() => this.inflight.delete(key));
+      void run.catch(() => undefined).finally(() => {
+        if (this.inflight.get(key) === run) this.inflight.delete(key);
+      });
     } else {
       // a write changes what lists show — the track metadata it cannot change stays cached
       this.clearListCache();

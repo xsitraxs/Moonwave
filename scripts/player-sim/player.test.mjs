@@ -718,3 +718,76 @@ test("pause, then play, while a protected track's substitute is searched for: th
     useSettings.setState({ prefs });
   }
 });
+
+test("recovering a deck invalidates a pending play rejection instead of pausing the UI", async () => {
+  let releaseRefresh;
+  let requests = 0;
+  handlers["data:stream"] = (id) => (++requests <= 2 ? stream(id) : new Promise((resolve) => { releaseRefresh = () => resolve(stream(id)); }));
+  player.playFrom([T(71)], 0, { kind: "static" });
+  await flush();
+  const el = playing();
+  let rejectPlay;
+  try {
+    el.play = () => {
+      el.paused = false;
+      return new Promise((_resolve, reject) => { rejectPlay = reject; });
+    };
+    // Restart the current deck with a pending play promise, then make recovery's teardown abort it.
+    await engine.load(T(71), { autoplay: true });
+    el.load = () => rejectPlay?.(Object.assign(new Error("aborted by load"), { name: "AbortError" }));
+    el.fail();
+    await flush();
+    assert.ok(releaseRefresh, "recovery should be waiting for a fresh stream");
+    await flush();
+    assert.notEqual(usePlayer.getState().status, "paused", "an AbortError from the superseded play() must not pause the UI");
+    releaseRefresh();
+    await flush();
+  } finally {
+    delete el.play;
+    delete el.load;
+  }
+});
+
+test("canceling and restarting crossfade preparation makes the old load harmless", async () => {
+  engine.setCrossfade(6);
+  const releases = [];
+  handlers["data:stream"] = (id) => id === 81 ? stream(id) : new Promise((resolve) => { releases.push(() => resolve(stream(id))); });
+  player.playFrom([T(81), T(82)], 0, { kind: "static" });
+  await flush();
+  const from = playing();
+  from.meta(200);
+  from.tick(195);
+  await flush();
+  assert.equal(releases.length, 1, "first crossfade load should be pending");
+
+  engine.cancelUpcomingPrefetch();
+  from.tick(195);
+  await flush();
+  assert.equal(releases.length, 2, "replacement crossfade load should be pending");
+  releases[0]();
+  await flush();
+  releases[1]();
+  await flush(5);
+  assert.equal(usePlayer.getState().queue[usePlayer.getState().index]?.id, 82);
+  assert.ok(elements.some((el) => /\/82\//.test(el.src)), "the old failed load stopped the replacement crossfade deck");
+});
+
+test("cycling repeat to one while a crossfade is preparing cancels the transition", async () => {
+  engine.setCrossfade(6);
+  let release;
+  handlers["data:stream"] = (id) => id === 92 ? new Promise((resolve) => { release = () => resolve(stream(id)); }) : stream(id);
+  player.playFrom([T(91), T(92)], 0, { kind: "static" });
+  await flush();
+  const from = playing();
+  from.meta(200);
+  from.tick(195);
+  await flush();
+  assert.ok(release, "crossfade preparation should be pending");
+  player.cycleRepeat();
+  player.cycleRepeat();
+  assert.equal(usePlayer.getState().repeat, "one");
+  release();
+  await flush();
+  assert.equal(usePlayer.getState().queue[usePlayer.getState().index]?.id, 91);
+  assert.ok(playing().src.includes("/91/"));
+});
