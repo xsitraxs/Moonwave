@@ -28,6 +28,7 @@ export class SessionAuth {
   }
 
   private checkWindow: BrowserWindow | null = null;
+  private checkOpening = false;
 
   /**
    * SoundCloud's bot protection (DataDome) stopped an action: the page (a track's) opens on soundcloud.com in a window
@@ -36,69 +37,74 @@ export class SessionAuth {
    * session and the app's next actions carry it. Resolves when the window is closed.
    */
   async check(url: string, parent: BrowserWindow | null): Promise<void> {
-    if (this.checkWindow) {
-      this.checkWindow.focus();
+    if (this.checkOpening || this.checkWindow) {
+      this.checkWindow?.focus();
       return;
     }
-    const ses = scSession();
-    const token = this.token();
-    // signed in through the browser: the app's session has no site cookie yet
-    if (token) {
-      const [cookie] = await ses.cookies.get({ name: "oauth_token" });
-      if (cookie?.value !== token) {
-        await ses.cookies.set({ url: "https://soundcloud.com", domain: ".soundcloud.com", path: "/", name: "oauth_token", value: token, secure: true, sameSite: "no_restriction", expirationDate: Date.now() / 1000 + 30 * 24 * 3600 });
-      }
-    }
-    const win = new BrowserWindow({
-      parent: parent ?? undefined,
-      width: 1040,
-      height: 800,
-      minWidth: 760,
-      minHeight: 600,
-      center: true,
-      title: "SoundCloud — check",
-      autoHideMenuBar: true,
-      backgroundColor: "#07050d",
-      webPreferences: { partition: scPartition(), sandbox: true, contextIsolation: true, nodeIntegration: false },
-    });
-    this.checkWindow = win;
-    log("main", "check: window opened");
-    // what the site does with the sign-in cookie meanwhile (never its value): for the log
-    const onCookie = (_e: Electron.Event, c: Electron.Cookie, cause: string, removed: boolean) => {
-      if (c.name === "oauth_token") log("main", `check: the site ${removed ? `removed the sign-in cookie (${cause})` : "set the sign-in cookie"}${!removed && c.value === token ? " (the same token)" : ""}`);
-    };
-    ses.cookies.on("changed", onCookie);
-    // a navigation the site does itself (not a click that opens a new window) stays on SoundCloud and its sign-in
-    // providers; anything else opens in the real browser, never in this session
-    win.webContents.on("will-navigate", (e, to) => {
-      if (checkMayNavigate(to)) return;
-      e.preventDefault();
-      if (/^https:\/\//i.test(to)) void shell.openExternal(to);
-    });
-    // links away from SoundCloud open in the real browser
-    win.webContents.setWindowOpenHandler(({ url: to }) => {
-      if (/^https:\/\//.test(to)) void shell.openExternal(to);
-      return { action: "deny" };
-    });
-    const closed = new Promise<void>((resolve) => {
-      win.once("closed", () => {
-        log("main", "check: window closed");
-        resolve();
-      });
-    });
+    this.checkOpening = true;
     try {
-      await win.loadURL("about:blank");
-      if (win.isDestroyed()) return;
-      await presentAsChrome(win.webContents);
-      if (win.isDestroyed()) return;
-      void win.loadURL(url).catch(() => undefined);
-      await closed;
-      await this.adoptCookieToken();
+      const ses = scSession();
+      const token = this.token();
+      // signed in through the browser: the app's session has no site cookie yet
+      if (token) {
+        const [cookie] = await ses.cookies.get({ name: "oauth_token" });
+        if (cookie?.value !== token) {
+          await ses.cookies.set({ url: "https://soundcloud.com", domain: ".soundcloud.com", path: "/", name: "oauth_token", value: token, secure: true, sameSite: "no_restriction", expirationDate: Date.now() / 1000 + 30 * 24 * 3600 });
+        }
+      }
+      const win = new BrowserWindow({
+        parent: parent ?? undefined,
+        width: 1040,
+        height: 800,
+        minWidth: 760,
+        minHeight: 600,
+        center: true,
+        title: "SoundCloud — check",
+        autoHideMenuBar: true,
+        backgroundColor: "#07050d",
+        webPreferences: { partition: scPartition(), sandbox: true, contextIsolation: true, nodeIntegration: false },
+      });
+      this.checkWindow = win;
+      log("main", "check: window opened");
+      // what the site does with the sign-in cookie meanwhile (never its value): for the log
+      const onCookie = (_e: Electron.Event, c: Electron.Cookie, cause: string, removed: boolean) => {
+        if (c.name === "oauth_token") log("main", `check: the site ${removed ? `removed the sign-in cookie (${cause})` : "set the sign-in cookie"}${!removed && c.value === token ? " (the same token)" : ""}`);
+      };
+      ses.cookies.on("changed", onCookie);
+      // a navigation the site does itself (not a click that opens a new window) stays on SoundCloud and its sign-in
+      // providers; anything else opens in the real browser, never in this session
+      win.webContents.on("will-navigate", (e, to) => {
+        if (checkMayNavigate(to)) return;
+        e.preventDefault();
+        if (/^https:\/\//i.test(to)) void shell.openExternal(to);
+      });
+      // links away from SoundCloud open in the real browser
+      win.webContents.setWindowOpenHandler(({ url: to }) => {
+        if (/^https:\/\//.test(to)) void shell.openExternal(to);
+        return { action: "deny" };
+      });
+      const closed = new Promise<void>((resolve) => {
+        win.once("closed", () => {
+          log("main", "check: window closed");
+          resolve();
+        });
+      });
+      try {
+        await win.loadURL("about:blank");
+        if (win.isDestroyed()) return;
+        await presentAsChrome(win.webContents);
+        if (win.isDestroyed()) return;
+        void win.loadURL(url).catch(() => undefined);
+        await closed;
+        await this.adoptCookieToken();
+      } finally {
+        ses.cookies.removeListener("changed", onCookie);
+        if (this.checkWindow === win) this.checkWindow = null;
+        // A failed preparation must not leave a hidden window or a stuck single-window lock.
+        if (!win.isDestroyed()) win.close();
+      }
     } finally {
-      ses.cookies.removeListener("changed", onCookie);
-      if (this.checkWindow === win) this.checkWindow = null;
-      // A failed preparation must not leave a hidden window or a stuck single-window lock.
-      if (!win.isDestroyed()) win.close();
+      this.checkOpening = false;
     }
   }
 

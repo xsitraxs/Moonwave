@@ -685,8 +685,8 @@ function registerIpc() {
     const clean: Record<string, unknown> = Object.fromEntries(Object.entries(patch).filter(([k]) => known.includes(k)));
     if ("prefs" in clean) {
       const safePrefs = sanitizePrefsValue(RENDERER_DEFAULTS.prefs, clean.prefs, "prefs");
-      if (safePrefs === undefined) delete clean.prefs;
-      else clean.prefs = safePrefs;
+      if (!isRecord(safePrefs) || Object.keys(safePrefs).length === 0) delete clean.prefs;
+      else clean.prefs = mergePrefs(prefs() as unknown as Record<string, unknown>, safePrefs);
     }
     patchRenderer(clean as Partial<RendererState>);
     if ("prefs" in clean) applySystemPrefs(before);
@@ -777,12 +777,14 @@ function registerIpc() {
   });
   handle("update:check", () => updater.check());
   handle("update:download", () => updater.download());
-  handle("update:install", () => {
+  handle("update:install", async () => {
+    if (updater.updateStatus().state !== "ready") return;
     quitting = true;
     // installing quits the app: a sign-in still waiting would leave its helper page pointing at a spent state. Ending
     // it is what before-quit does too; stopBrowserSignIn() does nothing when nobody is waiting.
     if (waitingForBrowser()) stopBrowserSignIn();
-    updater.install();
+    const installed = await updater.install();
+    if (!installed || updater.updateStatus().state !== "ready") quitting = false;
   });
 
   handle("clipboard:write", (_e, text) => clipboard.writeText(str(text, "text")));
@@ -796,6 +798,15 @@ function registerIpc() {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Merge a validated partial prefs patch without resetting omitted nested settings. */
+function mergePrefs(before: Record<string, unknown>, patch: Record<string, unknown>): Record<string, unknown> {
+  const merged: Record<string, unknown> = { ...before };
+  for (const [key, value] of Object.entries(patch)) {
+    merged[key] = isRecord(value) && isRecord(before[key]) ? mergePrefs(before[key] as Record<string, unknown>, value) : value;
+  }
+  return merged;
 }
 
 /** Keep only fields whose structure and primitive types match the settings schema. */
@@ -916,7 +927,7 @@ async function processBrowserSignIn(argv: string[]) {
   auth.useToken(link.token);
   provider.reset();
   let status: AuthStatus = await authStatus();
-  const verified = status.mode === "session" && status.user !== null;
+  const verified = status.mode === "session" && status.user !== null && auth.token() === link.token;
   // authStatus can return a session with user:null on network failure; that is not proof that the browser token is
   // valid. Restore the previous credential rather than persisting an unverified token while offline.
   if (!verified) {

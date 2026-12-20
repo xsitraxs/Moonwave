@@ -1,4 +1,4 @@
-import { chmodSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { chmodSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, safeStorage } from "electron";
 import { log } from "../system/log";
@@ -112,10 +112,15 @@ export function secretsEphemeral(): boolean {
 const save = (all: Sealed) => {
   const target = path();
   const temporary = `${target}.tmp`;
-  writeFileSync(temporary, JSON.stringify(all), { mode: 0o600 });
-  // Restrict the temporary file before it becomes visible as the live secrets file.
-  if (process.platform !== "win32") chmodSync(temporary, 0o600);
-  renameSync(temporary, target);
+  try {
+    writeFileSync(temporary, JSON.stringify(all), { mode: 0o600 });
+    // Restrict the temporary file before it becomes visible as the live secrets file.
+    if (process.platform !== "win32") chmodSync(temporary, 0o600);
+    renameSync(temporary, target);
+  } catch (err) {
+    try { rmSync(temporary, { force: true }); } catch { /* best-effort cleanup */ }
+    throw err;
+  }
 };
 
 function load(): Sealed {
@@ -171,15 +176,19 @@ export function unopenedSecrets(): string[] {
 }
 
 export function setSecret(key: Key, value: string | null) {
-  if (value === null) memory.delete(key);
-  else memory.set(key, value);
-  if (!sealing()) return; // ephemeral: kept for this run, never written
+  if (!sealing()) {
+    if (value === null) memory.delete(key);
+    else memory.set(key, value);
+    return; // ephemeral: kept for this run, never written
+  }
   const all = load();
   const was = all[key];
   if (GUARDED.has(key) && typeof was === "string" && was && open(was) !== value) keepOld(all, key, was);
   if (value === null) delete all[key];
   else all[key] = safeStorage.encryptString(value).toString("base64");
   save(all);
+  if (value === null) memory.delete(key);
+  else memory.set(key, value);
 }
 
 /**
@@ -190,8 +199,11 @@ export function setSecret(key: Key, value: string | null) {
  * unreadable token would be swapped for the account they signed out of.
  */
 export function forgetSecret(key: Key) {
-  memory.delete(key);
-  if (!sealing()) return;
+  if (!sealing()) {
+    memory.delete(key);
+    return;
+  }
   const all = load();
   if (forgetAll(all, key)) save(all);
+  memory.delete(key);
 }

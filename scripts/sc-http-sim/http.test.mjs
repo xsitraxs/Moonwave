@@ -73,9 +73,59 @@ test("a GET started before a list-changing write cannot repopulate the list cach
   const staleGet = http.json("/users/1/track_likes", {}, { auth: "none", ttl: 60_000 });
   await new Promise((resolve) => setImmediate(resolve));
   await http.json("/users/1/track_likes/7", {}, { method: "PUT", auth: "none" });
+  assert.deepEqual(await http.json("/users/1/track_likes", {}, { auth: "none", ttl: 60_000 }), { generation: "fresh" });
+  assert.equal(listFetches, 2, "a GET after the write must not join the stale in-flight request");
   releaseOld(jsonResponse({ generation: "stale" }));
   assert.deepEqual(await staleGet, { generation: "stale" });
 
   assert.deepEqual(await http.json("/users/1/track_likes", {}, { auth: "none", ttl: 60_000 }), { generation: "fresh" });
   assert.equal(listFetches, 2, "the pre-write GET result must not be returned from cache");
+});
+
+test("clearCache invalidates an in-flight GET and its late response cannot poison the next cache entry", async () => {
+  let releaseOld;
+  let calls = 0;
+  const http = new ScHttp(client(() => "client-id"), () => null);
+  setFetch(async () => {
+    calls++;
+    if (calls === 1) return new Promise((resolve) => { releaseOld = resolve; });
+    return jsonResponse({ generation: "new" });
+  });
+
+  const oldGet = http.json("/tracks/99", {}, { auth: "none", ttl: 60_000 });
+  await new Promise((resolve) => setImmediate(resolve));
+  http.clearCache();
+  assert.deepEqual(await http.json("/tracks/99", {}, { auth: "none", ttl: 60_000 }), { generation: "new" });
+  releaseOld(jsonResponse({ generation: "old" }));
+  assert.deepEqual(await oldGet, { generation: "old" });
+  assert.deepEqual(await http.json("/tracks/99", {}, { auth: "none", ttl: 60_000 }), { generation: "new" });
+  assert.equal(calls, 2, "the late pre-clear result must not be cached or returned to a new caller");
+});
+
+test("parallel 401 responses retry with the replacement oauth token returned by renew", async () => {
+  let token = "old-oauth-token";
+  let renewals = 0;
+  const http = new ScHttp(client(() => "client-id"), () => token, async () => {
+    renewals++;
+    token = "new-oauth-token";
+    return true;
+  });
+  const used = [];
+  setFetch(async (_input, init) => {
+    const auth = new Headers(init?.headers).get("Authorization");
+    used.push(auth);
+    if (auth === "OAuth old-oauth-token") {
+      await new Promise((resolve) => setImmediate(resolve));
+      return new Response("", { status: 401 });
+    }
+    return jsonResponse({ token: auth });
+  });
+
+  const results = await Promise.all([
+    http.json("/tracks/101", {}, { auth: "required" }),
+    http.json("/tracks/102", {}, { auth: "required" }),
+  ]);
+  assert.deepEqual(results, [{ token: "OAuth new-oauth-token" }, { token: "OAuth new-oauth-token" }]);
+  assert.ok(renewals >= 1);
+  assert.equal(used.filter((value) => value === "OAuth new-oauth-token").length, 2);
 });
